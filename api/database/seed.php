@@ -182,7 +182,8 @@ try {
             'est_time' => 'Instant',
             'is_manual' => 0,
             'pricing' => [
-                ['variant_key' => null, 'variant_label' => 'Standard Fee', 'price' => 400]
+                ['variant_key' => 'full', 'variant_label' => 'Full Details Slip', 'price' => 400],
+                ['variant_key' => 'premium', 'variant_label' => 'Premium Slip', 'price' => 700]
             ]
         ],
         [

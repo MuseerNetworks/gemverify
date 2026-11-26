@@ -18,6 +18,87 @@ class SlipGeneratorService
     private const TEMPLATE_BASIC_BG = __DIR__ . '/../../../assets/img/templates/nin_basic_bg_obj8.bin';
     private const TEMPLATE_VNIN     = __DIR__ . '/../../../assets/img/templates/nin_vnin_template.jpg';
     private const FONT_OCRB         = __DIR__ . '/../../../assets/fonts/OCRB10PitchBT-Regular.ttf';
+    private const TEMPLATE_BVN_FULL = __DIR__ . '/../../../assets/img/templates/bvn_full_details_a4.jpg';
+    private const TEMPLATE_BVN_PREMIUM = __DIR__ . '/../../../assets/img/templates/bvn_premium_a4.jpg';
+    private const FONT_ARIAL        = __DIR__ . '/../../../assets/fonts/arial.ttf';
+    private const FONT_ARIAL_BOLD   = __DIR__ . '/../../../assets/fonts/arialbd.ttf';
+
+    /**
+     * Generate a BVN Retrieval slip from the verified RecordDocs response.
+     * Premium contains both card faces on one A4 page; Full Details is A4 portrait.
+     */
+    public static function generateBvnSlip(array $data, ?string $variantKey = null): array
+    {
+        try {
+            $variant = strtolower(trim((string)($variantKey ?? $data['slip_type'] ?? $data['variant_key'] ?? 'full')));
+            $variant = in_array($variant, ['premium', 'full'], true) ? $variant : 'full';
+            $template = $variant === 'premium' ? self::TEMPLATE_BVN_PREMIUM : self::TEMPLATE_BVN_FULL;
+            if (!is_file($template) || !is_file(self::FONT_ARIAL) || !is_file(self::FONT_ARIAL_BOLD)) {
+                return ['success' => false, 'error' => 'BVN slip template or font is not available on the server.'];
+            }
+
+            $payload = isset($data['data']) && is_array($data['data']) ? array_merge($data, $data['data']) : $data;
+            $bvn = preg_replace('/\D/', '', (string)self::value($payload, ['bvn', 'BVN', 'bvnNumber', 'bvn_number']));
+            if (strlen($bvn) !== 11) {
+                return ['success' => false, 'error' => 'BVN result is incomplete and cannot produce a slip.'];
+            }
+
+            $canvas = @imagecreatefromjpeg($template);
+            if (!$canvas) return ['success' => false, 'error' => 'Unable to read BVN slip template.'];
+            imagealphablending($canvas, true);
+            $w = imagesx($canvas); $h = imagesy($canvas);
+            $black = imagecolorallocate($canvas, 0, 0, 0);
+            $date = date('d M Y');
+            $first = strtoupper((string)self::value($payload, ['firstName', 'first_name', 'firstname', 'givenName']));
+            $last = strtoupper((string)self::value($payload, ['lastName', 'last_name', 'lastname', 'surname']));
+            $middle = strtoupper((string)self::value($payload, ['middleName', 'middle_name', 'middlename', 'otherName']));
+            $dob = strtoupper(self::formatDate((string)self::value($payload, ['dateOfBirth', 'date_of_birth', 'dob', 'birthDate'])));
+            $gender = strtoupper(substr((string)self::value($payload, ['gender', 'sex']), 0, 1));
+
+            if ($variant === 'premium') {
+                // Coordinates are normalized against the approved combined A4 front/back artwork.
+                self::drawText($canvas, $last, (int)($w * .277), (int)($h * .184), 18, self::FONT_ARIAL_BOLD, $black);
+                self::drawText($canvas, trim($first . ' ' . $middle), (int)($w * .277), (int)($h * .250), 17, self::FONT_ARIAL_BOLD, $black);
+                self::drawText($canvas, $dob ?: 'N/A', (int)($w * .277), (int)($h * .322), 17, self::FONT_ARIAL_BOLD, $black);
+                self::drawText($canvas, $gender ?: 'N/A', (int)($w * .545), (int)($h * .322), 17, self::FONT_ARIAL_BOLD, $black);
+                self::drawText($canvas, $date, (int)($w * .705), (int)($h * .358), 15, self::FONT_ARIAL_BOLD, $black);
+                self::drawText($canvas, implode(' ', str_split($bvn, 4)), (int)($w * .155), (int)($h * .425), 24, self::FONT_ARIAL_BOLD, $black);
+                self::placePhoto($canvas, self::value($payload, ['photo', 'image', 'passport', 'passportPhoto']), (int)($w * .055), (int)($h * .180), (int)($w * .155), (int)($h * .190));
+            } else {
+                self::drawText($canvas, $date, (int)($w * .695), (int)($h * .129), 16, self::FONT_ARIAL_BOLD, $black);
+                self::placePhoto($canvas, self::value($payload, ['photo', 'image', 'passport', 'passportPhoto']), (int)($w * .058), (int)($h * .190), (int)($w * .300), (int)($h * .300));
+                $rows = [
+                    $bvn, self::value($payload, ['nin', 'NIN', 'idNumber']), $first, $last, $middle,
+                    self::value($payload, ['phone', 'phoneNumber', 'phone_number', 'mobile']), self::value($payload, ['email', 'emailAddress']),
+                    $dob, $gender, self::value($payload, ['enrollmentBank', 'enrolmentBank', 'bankName', 'bank']),
+                    self::value($payload, ['enrollmentBranch', 'enrolmentBranch', 'branch']), self::formatDate((string)self::value($payload, ['registrationDate', 'registration_date'])),
+                    self::value($payload, ['address', 'residentialAddress'])
+                ];
+                foreach ($rows as $i => $value) {
+                    self::drawText($canvas, strtoupper(trim((string)$value) ?: 'N/A'), (int)($w * .436), (int)($h * (.224 + $i * .042)), 12, self::FONT_ARIAL, $black);
+                }
+            }
+
+            ob_start(); imagejpeg($canvas, null, 92); $jpg = ob_get_clean(); imagedestroy($canvas);
+            $pdf = self::singleImageA4Pdf($jpg, $w, $h);
+            return [
+                'success' => true,
+                'pdf_base64' => 'data:application/pdf;base64,' . base64_encode($pdf),
+                'filename' => 'BVN_' . strtoupper($variant) . '_SLIP_' . $bvn . '.pdf',
+                'bvn' => $bvn,
+                'error' => null,
+            ];
+        } catch (\Throwable $e) {
+            error_log('[SlipGeneratorService] BVN slip generation failed: ' . $e->getMessage());
+            return ['success' => false, 'error' => 'BVN slip generation failed.'];
+        }
+    }
+
+    private static function value(array $data, array $keys): string { foreach ($keys as $key) if (isset($data[$key]) && $data[$key] !== '') return (string)$data[$key]; return ''; }
+    private static function formatDate(string $date): string { $time = strtotime($date); return $time ? date('d M Y', $time) : ''; }
+    private static function drawText($image, string $text, int $x, int $y, int $size, string $font, int $color): void { if ($text !== '') @imagettftext($image, $size, 0, $x, $y, $color, $font, $text); }
+    private static function placePhoto($canvas, string $raw, int $x, int $y, int $w, int $h): void { if ($raw === '') return; if (str_contains($raw, ',')) $raw = explode(',', $raw, 2)[1]; $binary = base64_decode($raw, true); if ($binary === false) return; $photo = @imagecreatefromstring($binary); if (!$photo) return; imagecopyresampled($canvas, $photo, $x, $y, 0, 0, $w, $h, imagesx($photo), imagesy($photo)); imagedestroy($photo); }
+    private static function singleImageA4Pdf(string $jpg, int $w, int $h): string { $stream = gzcompress("q 595.28 0 0 841.89 0 0 cm /I1 Do Q\n", 9); $out = "%PDF-1.4\n"; $offsets=[]; $add=function($n,$body) use (&$out,&$offsets){$offsets[$n]=strlen($out);$out.="$n 0 obj\n$body\nendobj\n";}; $add(1,'<< /Type /Catalog /Pages 2 0 R >>'); $add(2,'<< /Type /Pages /Kids [3 0 R] /Count 1 >>'); $add(3,'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /XObject << /I1 5 0 R >> >> /Contents 4 0 R >>'); $add(4,"<< /Filter /FlateDecode /Length ".strlen($stream)." >>\nstream\n$stream\nendstream"); $add(5,"<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ".strlen($jpg)." >>\nstream\n$jpg\nendstream"); $xref=strlen($out); $out.="xref\n0 6\n0000000000 65535 f \n"; for($i=1;$i<=5;$i++) $out.=sprintf('%010d 00000 n ', $offsets[$i])."\n"; return $out."trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n"; }
 
     /**
      * Generate an official A4 PDF NIN Slip from citizen data.
@@ -28,12 +109,17 @@ class SlipGeneratorService
     public static function generateNinSlip(array $citizenData): array
     {
         try {
-            // Determine slip template type: 'basic', 'digital'/'premium'/'vnin', 'improved'/'regular', or 'standard'/'enrolment'
+            // Determine slip template type:
+            // - 'basic'                          => Basic Slip (Digital Identification Verification Slip)
+            // - 'regular', 'enrolment', 'nins'   => Regular Slip (Standard Enrolment Slip / NINS paper layout for banks)
+            // - 'standard', 'improved'           => Standard Slip (Improved NIN Slip / wallet card with QR)
+            // - 'vnin'                           => vNIN Slip (NIMC Verification-as-a-Service)
+            // - 'premium', 'digital'             => Premium Slip (Digital High-Resolution Slip)
             $rawType = strtolower(trim((string)($citizenData['template_type'] ?? $citizenData['slip_type'] ?? $citizenData['variant_key'] ?? 'digital')));
             $type = match ($rawType) {
                 'basic'                          => 'basic',
-                'standard', 'enrolment'          => 'standard',
-                'improved', 'regular'            => 'improved',
+                'regular', 'enrolment', 'nins'   => 'enrolment',
+                'standard', 'improved'           => 'improved',
                 'vnin'                           => 'vnin',
                 'premium', 'digital'             => 'digital',
                 default                          => 'digital',
@@ -42,7 +128,7 @@ class SlipGeneratorService
             if ($type === 'basic') {
                 return self::generateBasicSlip($citizenData);
             }
-            if ($type === 'standard') {
+            if ($type === 'enrolment') {
                 return self::generateStandardEnrolmentSlip($citizenData);
             }
             if ($type === 'vnin') {
@@ -107,7 +193,9 @@ class SlipGeneratorService
             ]);
 
             $pdfBase64 = 'data:application/pdf;base64,' . base64_encode($pdfBinary);
-            $fileName  = 'NIN_Slip_' . ($rawNin ?: time()) . '.pdf';
+            $fileName  = ($type === 'improved' || $rawType === 'standard')
+                ? ('NIN_Standard_Slip_' . ($rawNin ?: time()) . '.pdf')
+                : ('NIN_Slip_' . ($rawNin ?: time()) . '.pdf');
 
             return [
                 'success'    => true,
@@ -572,7 +660,9 @@ class SlipGeneratorService
             $out .= "trailer\n<< /Size 14 /Root 1 0 R /Info 5 0 R >>\nstartxref\n$startXref\n%%EOF\n";
 
             $pdfBase64 = 'data:application/pdf;base64,' . base64_encode($out);
-            $fileName  = 'NIN_Enrolment_Slip_' . ($rawNin ?: time()) . '.pdf';
+            $rawType   = strtolower(trim((string)($citizenData['template_type'] ?? $citizenData['slip_type'] ?? $citizenData['variant_key'] ?? 'enrolment')));
+            $prefix    = ($rawType === 'regular') ? 'NIN_Regular_Slip_' : 'NIN_Enrolment_Slip_';
+            $fileName  = $prefix . ($rawNin ?: time()) . '.pdf';
 
             return [
                 'success'    => true,

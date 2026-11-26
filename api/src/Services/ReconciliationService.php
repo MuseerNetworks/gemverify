@@ -351,8 +351,17 @@ class ReconciliationService
                 $rawResultData = $statusResult['result_data'] ?? [];
                 $resType       = $resultType ?: 'ticket';
 
+                // Auto-generate the selected approved BVN slip after provider completion.
+                if ($serviceSlug === 'bvn-retrieval' && is_array($rawResultData)) {
+                    require_once __DIR__ . '/SlipGeneratorService.php';
+                    $slipRes = SlipGeneratorService::generateBvnSlip($rawResultData, $variantKey);
+                    if ($slipRes['success']) {
+                        $rawResultData['pdf_base64'] = $slipRes['pdf_base64'];
+                        $rawResultData['file_name'] = $slipRes['filename'];
+                        $resType = 'pdf_base64';
+                    }
                 // Auto-generate slip for personalization if needed
-                if (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($rawResultData)) {
+                } elseif (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($rawResultData)) {
                     if (empty($rawResultData['pdf_base64'])) {
                         if (!empty($tx['variant_key']) && empty($rawResultData['slip_type'])) {
                             $rawResultData['slip_type'] = $tx['variant_key'];

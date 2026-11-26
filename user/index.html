@@ -1617,19 +1617,36 @@ function Eu(){let[e,A]=I.useState(!0),[n,l]=I.useState(()=>localStorage.getItem(
 
       // Action Cell
       let tdAction = document.createElement('td');
-      if (r.has_result || r.status === "completed") {
-        let btn = document.createElement('button');
-        btn.style.padding = '4px 10px';
-        btn.style.background = '#0050FF';
-        btn.style.color = '#fff';
-        btn.style.borderRadius = '6px';
-        btn.style.fontSize = '11px';
-        btn.style.fontWeight = '600';
-        btn.style.border = 'none';
-        btn.style.cursor = 'pointer';
-        btn.textContent = 'Download Result';
-        btn.onclick = () => window.gvDownloadResult(r.reference);
-        tdAction.appendChild(btn);
+      let resultRules = typeof gvResultActionRules === 'function'
+        ? gvResultActionRules(r)
+        : { showResult: !!(r.has_result || r.status === 'completed'), canDownload: !!(r.has_result || r.status === 'completed') };
+      if (resultRules.showResult) {
+        let viewBtn = document.createElement('button');
+        viewBtn.style.padding = '4px 10px';
+        viewBtn.style.background = '#ecfdf5';
+        viewBtn.style.color = '#047857';
+        viewBtn.style.borderRadius = '6px';
+        viewBtn.style.fontSize = '11px';
+        viewBtn.style.fontWeight = '600';
+        viewBtn.style.border = '1px solid #a7f3d0';
+        viewBtn.style.cursor = 'pointer';
+        viewBtn.textContent = 'View Result';
+        viewBtn.onclick = () => window.gvShowResultModal && window.gvShowResultModal(r, r);
+        tdAction.appendChild(viewBtn);
+        if (resultRules.canDownload) {
+          let btn = document.createElement('button');
+          btn.style.padding = '4px 10px';
+          btn.style.background = '#0050FF';
+          btn.style.color = '#fff';
+          btn.style.borderRadius = '6px';
+          btn.style.fontSize = '11px';
+          btn.style.fontWeight = '600';
+          btn.style.border = 'none';
+          btn.style.cursor = 'pointer';
+          btn.textContent = 'Download Result';
+          btn.onclick = () => window.gvDownloadResult(r.reference);
+          tdAction.appendChild(btn);
+        }
       } else {
         let spanProgress = document.createElement('span');
         spanProgress.style.color = '#94a3b8';
@@ -2333,6 +2350,27 @@ const ASYNC_SERVICE_SLUGS = [
   "self-service"
 ];
 
+// Failed provider payloads can have result_data, so has_result alone is not
+// proof that a service is eligible to offer a downloadable result.
+function gvResultActionRules(r) {
+  const slug = String(r && (r.service_slug || (r.service && r.service.slug)) || '').toLowerCase().trim();
+  const status = String(r && (r.status || r.gv_status) || '').toLowerCase().trim();
+  const isPersonalization = ['personalization', 'nin-personalization', 'personalisation', 'nin-personalisation'].includes(slug);
+  const isBvnRetrieval = slug === 'bvn-retrieval';
+  const isViewOnlyService = ['ipe-clearance', 'ipe-clearance-single', 'ipe_clearance', 'ipe'].includes(slug);
+  const isCompleted = status === 'completed';
+  const hasStoredResult = Boolean(r && (r.has_result === true || Number(r.has_result) === 1 || r.result_data));
+
+  if (!isPersonalization && !isViewOnlyService && !isBvnRetrieval) {
+    return { showResult: hasStoredResult || isCompleted, canDownload: hasStoredResult || isCompleted };
+  }
+
+  return {
+    showResult: isCompleted,
+    canDownload: (isPersonalization || isBvnRetrieval) && isCompleted && hasStoredResult
+  };
+}
+
 function isAsyncCheckable(r) {
   if (!r) return false;
   // 1. Strictly exclude manual admin requests
@@ -2515,7 +2553,9 @@ function ServiceHistoryTable({ serviceSlug, requests = [], loading = false, erro
               children: paginatedRequests.map(r => {
                 let statusClass = r.status === "completed" ? "text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10" : r.status === "rejected" ? "text-rose-600 bg-rose-50 dark:bg-rose-500/10" : r.status === "processing" ? "text-blue-600 bg-blue-50 dark:bg-blue-500/10" : "text-amber-600 bg-amber-50 dark:bg-amber-500/10";
                 
-                let isCompleted = r.has_result || r.status === "completed" || String(r.status).toLowerCase() === "completed";
+                let resultRules = gvResultActionRules(r);
+                let isCompleted = resultRules.showResult;
+                let canDownload = resultRules.canDownload;
                 let isFailedOrRefunded = r.status === "failed" || r.status === "rejected" || r.status === "refunded";
                 let isApiCheckable = isAsyncCheckable(r);
 
@@ -2569,7 +2609,7 @@ function ServiceHistoryTable({ serviceSlug, requests = [], loading = false, erro
                             className: "px-2.5 py-1.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 text-[11px] font-semibold rounded-lg transition border border-emerald-500/20 cursor-pointer flex items-center gap-1",
                             children: "View Result 📄"
                           }),
-                          i("button", {
+                          canDownload && i("button", {
                             disabled: downloadingRef === r.reference,
                             onClick: async () => {
                               if (downloadingRef === r.reference) return; 
@@ -2632,7 +2672,9 @@ function ServiceHistoryTable({ serviceSlug, requests = [], loading = false, erro
         children: paginatedRequests.map(r => {
           let statusClass = r.status === "completed" ? "text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10" : r.status === "rejected" ? "text-rose-600 bg-rose-50 dark:bg-rose-500/10" : r.status === "processing" ? "text-blue-600 bg-blue-50 dark:bg-blue-500/10" : "text-amber-600 bg-amber-50 dark:bg-amber-500/10";
           
-          let isCompleted = r.has_result || r.status === "completed" || String(r.status).toLowerCase() === "completed";
+          let resultRules = gvResultActionRules(r);
+          let isCompleted = resultRules.showResult;
+          let canDownload = resultRules.canDownload;
           let isFailedOrRefunded = r.status === "failed" || r.status === "rejected" || r.status === "refunded";
           let isApiCheckable = isAsyncCheckable(r);
 
@@ -2686,7 +2728,7 @@ function ServiceHistoryTable({ serviceSlug, requests = [], loading = false, erro
                       className: "flex-1 py-1.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 text-[11px] font-semibold rounded-lg transition border border-emerald-500/20 text-center flex items-center justify-center gap-1",
                       children: "View Result 📄"
                     }),
-                    i("button", {
+                    canDownload && i("button", {
                       disabled: downloadingRef === r.reference,
                       onClick: async () => {
                         if (downloadingRef === r.reference) return;
@@ -3388,6 +3430,33 @@ class GvErrorBoundary extends dc.default.Component {
   }
 }
 
+// BVN Retrieval uses the approved, priced PDF variants.
+function cy({onProceed:e}) {
+  let [form, setForm] = I.useState({ slip: 'full' });
+  let variant = form.slip || 'full';
+  let price = window.getServicePrice('bvn-retrieval', variant);
+  let isConfigured = price > 0;
+  return u('div', { children: [
+    i(v, { breadcrumb: ['BVN Services', 'Retrieval'], title: 'BVN Retrieval', est: window.getServiceEst('bvn-retrieval', 'Instant'), price: isConfigured ? price : 0 }),
+    i('div', { className: 'max-w-[560px]', children: i(D, { className: 'p-5', children: u('div', { className: 'grid gap-4', children: [
+      u('div', { children: [
+        i(h, { req: true, children: 'Slip Type' }),
+        u('div', { className: 'grid grid-cols-2 gap-3 mt-1', children: [
+          u('button', { type: 'button', onClick: () => setForm({ ...form, slip: 'full' }), className: 'p-3 rounded-xl border text-left text-xs ' + (variant === 'full' ? 'border-[#0050FF] bg-[#0050FF]/10 text-[#0050FF]' : 'border-slate-200 dark:border-white/10'), children: [i('div', { className: 'font-bold', children: 'Full Details' }), i('div', { className: 'opacity-70 mt-1', children: 'A4 personal-information slip' })] }),
+          u('button', { type: 'button', onClick: () => setForm({ ...form, slip: 'premium' }), className: 'p-3 rounded-xl border text-left text-xs ' + (variant === 'premium' ? 'border-[#0050FF] bg-[#0050FF]/10 text-[#0050FF]' : 'border-slate-200 dark:border-white/10'), children: [i('div', { className: 'font-bold', children: 'Premium' }), i('div', { className: 'opacity-70 mt-1', children: 'A4 front and back BVN cards' })] })
+        ] })
+      ] }),
+      u('div', { className: 'grid md:grid-cols-2 gap-4', children: [
+        i('div', { children: [i(h, { req: true, children: 'First Name' }), i(y, { value: form.first || '', onChange: ev => setForm({ ...form, first: ev }), placeholder: 'First name' })] }),
+        i('div', { children: [i(h, { req: true, children: 'Last Name' }), i(y, { value: form.last || '', onChange: ev => setForm({ ...form, last: ev }), placeholder: 'Last name' })] })
+      ] }),
+      i('div', { children: [i(h, { req: true, children: 'Phone Number' }), i(y, { value: form.phone || '', onChange: ev => setForm({ ...form, phone: ev }), placeholder: 'Phone used for BVN' })] }),
+      i('div', { children: [i(h, { req: true, children: 'Transaction PIN' }), i(y, { type: 'password', value: form.pin || '', onChange: ev => setForm({ ...form, pin: ev }), placeholder: 'PIN' })] }),
+      i('button', { disabled: !isConfigured, onClick: () => e('BVN Retrieval', price, { slug: 'bvn-retrieval', variant_key: variant, pin: form.pin, first_name: form.first, last_name: form.last, phone_number: form.phone }), className: 'h-12 rounded-xl bg-[#0050FF] text-white font-medium' + (!isConfigured ? ' opacity-50 cursor-not-allowed pointer-events-none' : ''), children: isConfigured ? ['Retrieve ', variant === 'premium' ? 'Premium BVN Slip' : 'BVN Full Details', ' - ', k(price)] : 'Price not configured' }),
+      i('div', { className: 'text-[11px] opacity-60', children: ['Service Cost: ', k(price), ' - Download is available after a successful result.'] })
+    ] }) }) })
+  ] });
+}
 cc.createRoot(document.getElementById("root")).render(i(dc.default.StrictMode,{children:dc.default.createElement(GvErrorBoundary,{},i(Eu,{}))}));
 </script>
 
@@ -4100,6 +4169,7 @@ async function gvDownloadResult(reference) {
     var cleanSlug = String(slug || '').toLowerCase().trim();
     var isPersonalization = (cleanSlug === 'personalization' || cleanSlug === 'nin-personalization' || cleanSlug === 'personalisation' || cleanSlug === 'nin-personalisation');
     var isIpeService = (cleanSlug === 'ipe-clearance' || cleanSlug === 'ipe-clearance-single' || cleanSlug === 'ipe_clearance' || cleanSlug === 'ipe');
+    var isBvnRetrieval = cleanSlug === 'bvn-retrieval';
 
     var rd = {};
     try {
@@ -4357,6 +4427,8 @@ async function gvDownloadResult(reference) {
       isFailed: isFailed,
       isIpe: isIpe,
       isPersonalization: isPersonalization,
+      isSuccessfulPersonalization: isPersonalization && isExplicitlyCompleted && !isFailed && validNin,
+      isSuccessfulBvnRetrieval: isBvnRetrieval && isExplicitlyCompleted && !isFailed,
       isIpeService: isIpeService,
       primary: primary,
       fields: fields,
@@ -4491,7 +4563,7 @@ async function gvDownloadResult(reference) {
     var fsize = p.value.length > 12 ? '18px' : '21px';
     var fmono = p.mono ? 'font-family:monospace;' : '';
 
-    var canDownloadSlip = !result.isFailed && (result.isPersonalization || result.pdfBase64);
+    var canDownloadSlip = result.isSuccessfulPersonalization || result.isSuccessfulBvnRetrieval;
 
     return '<div id="gv-result-overlay">'
       + '<div id="gv-result-card" class="gv-rm-pop" style="background:' + c.card + ';border-radius:20px;border:1px solid ' + c.border + ';box-shadow:0 20px 50px rgba(0,0,0,.35);width:100%;max-width:410px;overflow:hidden;color:' + c.text + ';font-family:\'Inter\',ui-sans-serif,system-ui,sans-serif;">'
@@ -4521,7 +4593,7 @@ async function gvDownloadResult(reference) {
         + (result.fields.length ? '<div style="background:' + c.rowBg + ';border:1px solid ' + c.border + ';border-radius:10px;padding:0 10px;margin-bottom:10px;">' + fieldRowsHtml + '</div>' : '')
         + (canDownloadSlip ? (
             '<button id="gv-rm-download-slip" style="width:100%;height:40px;border-radius:12px;border:none;background:linear-gradient(135deg,#10b981,#059669);color:#fff;font-size:12.5px;font-weight:700;cursor:pointer;margin-bottom:10px;box-shadow:0 3px 12px rgba(16,185,129,.3);display:flex;align-items:center;justify-content:center;gap:6px;font-family:inherit;">'
-            + '<span style="font-size:15px;">📥</span> Download Official NIN Slip (PDF)'
+            + '<span style="font-size:15px;">📥</span> Download Official ' + (result.isSuccessfulBvnRetrieval ? 'BVN' : 'NIN') + ' Slip (PDF)'
             + '</button>'
           ) : '')
         + noteHtml

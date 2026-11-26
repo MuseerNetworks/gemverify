@@ -859,19 +859,24 @@ class ApiRequestController
         // Check if an S8V failed transaction needs diagnostics/IPE enrichment
         $needsS8vRefresh = ($activeProvider === 's8v' && !empty($tx['provider_ticket_id']) && $tx['gv_status'] === 'failed' && $isPersonalization && ($tx['error_code'] !== 'FAILED_IPE_CLEARANCE_REQUIRED' || empty($tx['result_data']) || stripos($tx['error_message'] ?? '', 'No matching record found') !== false));
 
-        // If already completed Personalization or NIN verification, ensure PDF slip is synthesized if missing
-        if ($tx['gv_status'] === 'completed' && ($isPersonalization || ($tx['service_slug'] ?? '') === 'nin-verification')) {
+        // If already completed NIN Personalization/verification or BVN Retrieval, ensure its selected PDF is available.
+        if ($tx['gv_status'] === 'completed' && ($isPersonalization || ($tx['service_slug'] ?? '') === 'nin-verification' || ($tx['service_slug'] ?? '') === 'bvn-retrieval')) {
             $rd = json_decode($tx['result_data'] ?? '', true);
             if (is_array($rd) && empty($rd['pdf_base64'])) {
+                if (($tx['service_slug'] ?? '') === 'bvn-retrieval') {
+                    require_once __DIR__ . '/../Services/SlipGeneratorService.php';
+                    $slipRes = \Services\SlipGeneratorService::generateBvnSlip($rd, $tx['variant_key'] ?? null);
+                } else {
                 if (!empty($tx['variant_key']) && empty($rd['slip_type'])) {
                     $rd['slip_type'] = $tx['variant_key'];
                 }
                 require_once __DIR__ . '/../Services/SlipGeneratorService.php';
                 $slipRes = \Services\SlipGeneratorService::generateNinSlip($rd);
+                }
                 if ($slipRes['success']) {
                     $rd['pdf_base64']    = $slipRes['pdf_base64'];
                     $rd['file_name']     = $slipRes['filename'];
-                    $rd['formatted_nin'] = $slipRes['nin'];
+                    if (!empty($slipRes['nin'])) $rd['formatted_nin'] = $slipRes['nin'];
                     $newJson = json_encode($rd);
                     $this->db->prepare("UPDATE api_transactions SET result_type = 'pdf_base64', result_data = ? WHERE id = ?")
                              ->execute([$newJson, $tx['id']]);
@@ -958,8 +963,17 @@ class ApiRequestController
                         $serviceSlug = $tx['service_slug'] ?? '';
                         $resultType  = $tx['result_type'] ?? 'ticket';
 
+                        // Synthesize the selected BVN slip after successful retrieval.
+                        if ($serviceSlug === 'bvn-retrieval' && is_array($resultData)) {
+                            require_once __DIR__ . '/../Services/SlipGeneratorService.php';
+                            $slipRes = \Services\SlipGeneratorService::generateBvnSlip($resultData, $tx['variant_key'] ?? null);
+                            if ($slipRes['success']) {
+                                $resultData['pdf_base64'] = $slipRes['pdf_base64'];
+                                $resultData['file_name'] = $slipRes['filename'];
+                                $resultType = 'pdf_base64';
+                            }
                         // If personalization, synthesize high-resolution official NIN slip
-                        if (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($resultData)) {
+                        } elseif (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($resultData)) {
                             if (empty($resultData['pdf_base64'])) {
                                 if (!empty($tx['variant_key']) && empty($resultData['slip_type'])) {
                                     $resultData['slip_type'] = $tx['variant_key'];

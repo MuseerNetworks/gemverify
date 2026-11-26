@@ -318,6 +318,17 @@ class ApiStatusController
             if (!empty($decoded['pdf_base64'])) {
                 $pdfBase64 = $decoded['pdf_base64'];
                 $fileName  = $decoded['file_name'] ?? $fileName;
+            } elseif (($tx['service_slug'] ?? '') === 'bvn-retrieval') {
+                require_once __DIR__ . '/../Services/SlipGeneratorService.php';
+                $slipRes = \Services\SlipGeneratorService::generateBvnSlip($decoded, $tx['variant_key'] ?? null);
+                if ($slipRes['success']) {
+                    $pdfBase64 = $slipRes['pdf_base64'];
+                    $fileName = $slipRes['filename'];
+                    $decoded['pdf_base64'] = $pdfBase64;
+                    $decoded['file_name'] = $fileName;
+                    $this->db->prepare("UPDATE api_transactions SET result_type = 'pdf_base64', result_data = ? WHERE id = ?")
+                             ->execute([json_encode($decoded), $tx['id']]);
+                }
             } elseif (in_array($tx['service_slug'] ?? '', ['personalization', 'nin-personalization', 'nin-verification'], true)) {
                 // Generate NIN slip on-demand if missing
                 if (!empty($tx['variant_key']) && empty($decoded['slip_type'])) {
@@ -425,7 +436,15 @@ class ApiStatusController
             $serviceSlug = $tx['service_slug'] ?? '';
             $resultType  = $tx['result_type'] ?? 'ticket';
 
-            if (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($rawResultData)) {
+            if ($serviceSlug === 'bvn-retrieval' && is_array($rawResultData)) {
+                require_once __DIR__ . '/../Services/SlipGeneratorService.php';
+                $slipRes = \Services\SlipGeneratorService::generateBvnSlip($rawResultData, $tx['variant_key'] ?? null);
+                if ($slipRes['success']) {
+                    $rawResultData['pdf_base64'] = $slipRes['pdf_base64'];
+                    $rawResultData['file_name'] = $slipRes['filename'];
+                    $resultType = 'pdf_base64';
+                }
+            } elseif (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($rawResultData)) {
                 if (empty($rawResultData['pdf_base64'])) {
                     if (!empty($tx['variant_key']) && empty($rawResultData['slip_type'])) {
                         $rawResultData['slip_type'] = $tx['variant_key'];
