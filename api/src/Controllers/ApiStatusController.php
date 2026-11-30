@@ -117,7 +117,12 @@ class ApiStatusController
                     at.gv_status,
                     at.provider_status,
                     at.result_type,
-                    at.result_data,
+                    CASE
+                        WHEN at.result_data IS NULL OR at.result_data = '' THEN NULL
+                        WHEN at.result_data LIKE 'data:application/pdf%' OR at.result_data LIKE 'JVBERi%' THEN NULL
+                        ELSE at.result_data
+                    END AS result_data,
+                    (at.result_data IS NOT NULL AND at.result_data != '') AS has_result,
                     at.penalty_deducted,
                     at.refund_amount,
                     at.variant_key,
@@ -140,10 +145,13 @@ class ApiStatusController
                 LIMIT ? OFFSET ?
             ");
             $stmt->execute($listParams);
-            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-            // Format rows — return lean result_data
-            $items = array_map([$this, 'formatListRow'], $rows);
+            // Stream row-by-row to avoid OOM when result_data contains base64 PDFs
+            $items = [];
+            while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                $items[] = $this->formatListRow($row);
+                unset($row);
+            }
 
             Response::success([
                 'items'       => $items,
@@ -155,7 +163,8 @@ class ApiStatusController
                 'total_pages' => (int)ceil($total / self::PAGE_SIZE),
             ]);
 
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
+            error_log('[ApiStatusController] listRequests error: ' . $e->getMessage());
             Response::error('Failed to load requests: ' . $e->getMessage(), [], 500);
         }
     }
@@ -553,9 +562,9 @@ class ApiStatusController
         if (!empty($row['result_data'])) {
             $parsed = is_array($row['result_data']) ? $row['result_data'] : json_decode($row['result_data'], true);
             if (is_array($parsed)) {
-                unset($parsed['pdf_base64']);
+                unset($parsed['pdf_base64'], $parsed['photo'], $parsed['image'], $parsed['passport'], $parsed['passportPhoto']);
                 if (isset($parsed['data']) && is_array($parsed['data'])) {
-                    unset($parsed['data']['pdf_base64']);
+                    unset($parsed['data']['pdf_base64'], $parsed['data']['photo'], $parsed['data']['image'], $parsed['data']['passport'], $parsed['data']['passportPhoto']);
                 }
                 $leanResultData = $parsed;
             }
@@ -572,6 +581,7 @@ class ApiStatusController
             'provider_status'   => $row['provider_status'],
             'result_type'       => $row['result_type'],
             'result_data'       => $leanResultData,
+            'has_result'        => !empty($row['has_result']) || !empty($leanResultData),
             'penalty_deducted'  => (float)($row['penalty_deducted'] ?? 0),
             'refund_amount'     => (float)($row['refund_amount'] ?? 0),
             'has_pdf'           => ($row['result_type'] === 'pdf_base64' && $row['gv_status'] === 'completed'),
