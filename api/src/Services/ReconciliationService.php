@@ -363,8 +363,8 @@ class ReconciliationService
                 // Auto-generate slip for personalization if needed
                 } elseif (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($rawResultData)) {
                     if (empty($rawResultData['pdf_base64'])) {
-                        if (!empty($tx['variant_key']) && empty($rawResultData['slip_type'])) {
-                            $rawResultData['slip_type'] = $tx['variant_key'];
+                        if (empty($rawResultData['slip_type'])) {
+                            $rawResultData['slip_type'] = !empty($tx['variant_key']) ? $tx['variant_key'] : 'standard';
                         }
                         require_once __DIR__ . '/SlipGeneratorService.php';
                         $slipRes = SlipGeneratorService::generateNinSlip($rawResultData);

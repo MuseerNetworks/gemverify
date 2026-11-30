@@ -959,8 +959,12 @@ class ApiRequestController
                     require_once __DIR__ . '/../Services/SlipGeneratorService.php';
                     $slipRes = \Services\SlipGeneratorService::generateBvnSlip($rd, $tx['variant_key'] ?? null);
                 } else {
-                if (!empty($tx['variant_key']) && empty($rd['slip_type'])) {
-                    $rd['slip_type'] = $tx['variant_key'];
+                if (empty($rd['slip_type'])) {
+                    if (!empty($tx['variant_key'])) {
+                        $rd['slip_type'] = $tx['variant_key'];
+                    } elseif ($isPersonalization) {
+                        $rd['slip_type'] = 'standard';
+                    }
                 }
                 require_once __DIR__ . '/../Services/SlipGeneratorService.php';
                 $slipRes = \Services\SlipGeneratorService::generateNinSlip($rd);
@@ -1067,8 +1071,8 @@ class ApiRequestController
                         // If personalization, synthesize high-resolution official NIN slip
                         } elseif (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($resultData)) {
                             if (empty($resultData['pdf_base64'])) {
-                                if (!empty($tx['variant_key']) && empty($resultData['slip_type'])) {
-                                    $resultData['slip_type'] = $tx['variant_key'];
+                                if (empty($resultData['slip_type'])) {
+                                    $resultData['slip_type'] = !empty($tx['variant_key']) ? $tx['variant_key'] : 'standard';
                                 }
                                 require_once __DIR__ . '/../Services/SlipGeneratorService.php';
                                 $slipRes = \Services\SlipGeneratorService::generateNinSlip($resultData);

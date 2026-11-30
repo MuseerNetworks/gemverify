@@ -340,8 +340,12 @@ class ApiStatusController
                 }
             } elseif (in_array($tx['service_slug'] ?? '', ['personalization', 'nin-personalization', 'nin-verification'], true)) {
                 // Generate NIN slip on-demand if missing
-                if (!empty($tx['variant_key']) && empty($decoded['slip_type'])) {
-                    $decoded['slip_type'] = $tx['variant_key'];
+                if (empty($decoded['slip_type'])) {
+                    if (!empty($tx['variant_key'])) {
+                        $decoded['slip_type'] = $tx['variant_key'];
+                    } elseif (in_array($tx['service_slug'] ?? '', ['personalization', 'nin-personalization'], true)) {
+                        $decoded['slip_type'] = 'standard';
+                    }
                 }
                 require_once __DIR__ . '/../Services/SlipGeneratorService.php';
                 $slipRes = \Services\SlipGeneratorService::generateNinSlip($decoded);
@@ -455,8 +459,8 @@ class ApiStatusController
                 }
             } elseif (in_array($serviceSlug, ['personalization', 'nin-personalization'], true) && is_array($rawResultData)) {
                 if (empty($rawResultData['pdf_base64'])) {
-                    if (!empty($tx['variant_key']) && empty($rawResultData['slip_type'])) {
-                        $rawResultData['slip_type'] = $tx['variant_key'];
+                    if (empty($rawResultData['slip_type'])) {
+                        $rawResultData['slip_type'] = !empty($tx['variant_key']) ? $tx['variant_key'] : 'standard';
                     }
                     require_once __DIR__ . '/../Services/SlipGeneratorService.php';
                     $slipRes = \Services\SlipGeneratorService::generateNinSlip($rawResultData);

@@ -146,8 +146,8 @@ class S8VWebhookController
 
             if ($isPersonalization && is_array($payloadData)) {
                 if (empty($payloadData['pdf_base64'])) {
-                    if (!empty($tx['variant_key']) && empty($payloadData['slip_type'])) {
-                        $payloadData['slip_type'] = $tx['variant_key'];
+                    if (empty($payloadData['slip_type'])) {
+                        $payloadData['slip_type'] = !empty($tx['variant_key']) ? $tx['variant_key'] : 'standard';
                     }
                     require_once __DIR__ . '/../../Services/SlipGeneratorService.php';
                     $slipRes = \Services\SlipGeneratorService::generateNinSlip($payloadData);
