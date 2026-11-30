@@ -126,8 +126,13 @@ class UserController {
         $cStmt->execute([$userId]);
         $total = (int) $cStmt->fetchColumn();
         
+        $notifCols = $db->query("SHOW COLUMNS FROM notifications")->fetchAll(PDO::FETCH_COLUMN);
+        $msgColExpr = in_array('body', $notifCols, true)
+            ? (in_array('message', $notifCols, true) ? 'COALESCE(body, message) AS message' : 'body AS message')
+            : 'message';
+
         $stmt = $db->prepare("
-            SELECT id, title, body AS message, type, is_read, created_at 
+            SELECT id, title, {$msgColExpr}, type, is_read, created_at 
             FROM notifications 
             WHERE user_id = :user_id 
             ORDER BY created_at DESC 

@@ -308,18 +308,17 @@ class S8VService implements VerificationProviderInterface
             $idNumberVal === 'IPE' ||
             $trackingVal === 'IPE' ||
             preg_match('/\bipe\b/i', $rawMsg) ||
-            preg_match('/clearance/i', $rawMsg) ||
-            preg_match('/\bipe\b/i', $rawAll) ||
-            preg_match('/clearance/i', $rawAll)
+            preg_match('/clearance/i', $rawMsg)
         );
 
-        // Check if provider explicitly responded with success == false and an error message
+        // Check if provider explicitly responded with success === false and an error message, or a failed status
+        $hasExplicitSuccessFalse = array_key_exists('success', $data) && $data['success'] === false;
         $isExplicitFailure = (
             $status === 'failed' ||
             $status === 'rejected' ||
             $status === 'error' ||
             (!empty($res['http_code']) && $res['http_code'] >= 400 && $res['http_code'] < 500 && $res['http_code'] !== 402) ||
-            (!empty($data['success']) === false && !empty($data['message']) && !in_array($status, ['processing', 'pending', 'queued', 'in-progress']))
+            ($hasExplicitSuccessFalse && !empty($data['message']) && !in_array($status, ['processing', 'pending', 'queued', 'in-progress', 'submitted'], true))
         );
 
         if (!$res['success'] && !$isExplicitFailure) {

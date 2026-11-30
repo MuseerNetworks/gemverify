@@ -879,9 +879,10 @@ class ApiRequestController
     public function checkStatus(string $reference): void
     {
         $stmt = $this->db->prepare("
-            SELECT t.*, s.name as service_name, s.slug as service_slug, s.provider_name, s.failure_penalty_fee
+            SELECT t.*, s.name as service_name, s.slug as service_slug, s.provider_name, s.failure_penalty_fee, COALESCE(sp.price, 0) as price_paid
             FROM api_transactions t
             LEFT JOIN services s ON s.id = t.service_id
+            LEFT JOIN service_pricing sp ON sp.id = t.pricing_id
             WHERE t.gv_reference = :ref AND t.user_id = :userId
             LIMIT 1
         ");
@@ -948,7 +949,7 @@ class ApiRequestController
         }
 
         // Check if an S8V failed transaction needs diagnostics/IPE enrichment
-        $needsS8vRefresh = ($activeProvider === 's8v' && !empty($tx['provider_ticket_id']) && $tx['gv_status'] === 'failed' && $isPersonalization && ($tx['error_code'] !== 'FAILED_IPE_CLEARANCE_REQUIRED' || empty($tx['result_data']) || stripos($tx['error_message'] ?? '', 'No matching record found') !== false));
+        $needsS8vRefresh = ($activeProvider === 's8v' && (!empty($tx['provider_ticket_id']) || !empty($trackingIdForFallback)) && $tx['gv_status'] === 'failed' && $isPersonalization && ($tx['error_code'] !== 'FAILED_IPE_CLEARANCE_REQUIRED' || empty($tx['result_data']) || stripos($tx['error_message'] ?? '', 'No matching record found') !== false));
 
         // If already completed NIN Personalization/verification or BVN Retrieval, ensure its selected PDF is available.
         if ($tx['gv_status'] === 'completed' && ($isPersonalization || ($tx['service_slug'] ?? '') === 'nin-verification' || ($tx['service_slug'] ?? '') === 'bvn-retrieval')) {
@@ -1118,7 +1119,7 @@ class ApiRequestController
                             // S8V Failure Policy: Non-refundable ₦100 processing fee retained, remaining balance refunded to wallet
                             $serviceSlug = $tx['service_slug'] ?? '';
                             $penaltyFee  = (float)($tx['failure_penalty_fee'] ?? 100.00);
-                            if ($penaltyFee <= 0 && $serviceSlug === 'nin-personalization') {
+                            if ($penaltyFee <= 0 && in_array($serviceSlug, ['personalization', 'nin-personalization'], true)) {
                                 $penaltyFee = 100.00;
                             }
                             $refundAmount = max(0.00, $pricePaid - $penaltyFee);

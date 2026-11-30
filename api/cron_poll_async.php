@@ -46,6 +46,7 @@ spl_autoload_register(function (string $class): void {
 
 $db             = db();
 $techHubService = new \Services\TechHubService();
+$s8vService     = new \Services\S8VService();
 $logPath        = __DIR__ . '/logs/cron_poll.log';
 
 // Ensure logs directory exists
@@ -82,20 +83,25 @@ try {
         SELECT
             at.id,
             at.gv_reference,
+            at.provider,
             at.provider_ticket_id,
+            at.input_summary,
             at.variant_key,
             at.gv_status,
             at.submitted_at,
             at.last_checked_at,
             at.refund_issued,
             s.slug AS service_slug,
-            s.name AS service_name
+            s.name AS service_name,
+            s.provider_name
         FROM api_transactions at
         JOIN services s ON s.id = at.service_id
         WHERE at.gv_status = 'processing'
           AND at.result_type = 'ticket'
-          AND at.provider_ticket_id IS NOT NULL
-          AND at.provider_ticket_id != ''
+          AND (
+            (at.provider_ticket_id IS NOT NULL AND at.provider_ticket_id != '')
+            OR (COALESCE(NULLIF(at.provider, ''), s.provider_name) = 's8v' AND at.input_summary IS NOT NULL AND at.input_summary != '')
+          )
           AND (
             at.last_checked_at IS NULL
             OR (
@@ -149,9 +155,14 @@ foreach ($tickets as $tx) {
         cronLog($logPath, 'WARN', "  Could not update last_checked_at for {$ref}: " . $e->getMessage());
     }
 
-    // Call TechHub
+    // Call appropriate provider
     try {
-        $statusResult = $techHubService->checkAsyncStatus($slug, $variant, $ticketId);
+        $providerName = !empty($tx['provider']) ? strtolower(trim($tx['provider'])) : (!empty($tx['provider_name']) ? strtolower(trim($tx['provider_name'])) : 'techhub');
+        if ($providerName === 's8v') {
+            $statusResult = $s8vService->checkAsyncStatus($slug, $variant, (string)($ticketId ?? ''), $tx['input_summary'] ?? null);
+        } else {
+            $statusResult = $techHubService->checkAsyncStatus($slug, $variant, (string)$ticketId);
+        }
     } catch (Throwable $e) {
         cronLog($logPath, 'ERROR', "  Exception polling {$ref}: " . $e->getMessage());
         $errors++;

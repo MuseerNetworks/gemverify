@@ -231,8 +231,10 @@ class ApiStatusController
             }
         }
 
-        // No ticket ID — can't poll
-        if (empty($tx['provider_ticket_id'])) {
+        $providerName = !empty($tx['provider']) ? strtolower(trim($tx['provider'])) : (!empty($tx['provider_name']) ? strtolower(trim($tx['provider_name'])) : 'techhub');
+
+        // No ticket ID — can't poll (unless S8V has input_summary tracking ID fallback)
+        if (empty($tx['provider_ticket_id']) && !($providerName === 's8v' && !empty($tx['input_summary']))) {
             Response::error('No ticket ID available for this request.', [], 422);
             return;
         }
@@ -242,14 +244,12 @@ class ApiStatusController
             $this->db->prepare("UPDATE api_transactions SET last_checked_at = NOW() WHERE id = ?")
                      ->execute([$tx['id']]);
 
-            $providerName = !empty($tx['provider']) ? strtolower(trim($tx['provider'])) : (!empty($tx['provider_name']) ? strtolower(trim($tx['provider_name'])) : 'techhub');
-
             // Call appropriate provider
             if ($providerName === 's8v') {
                 $statusResult = $this->s8vService->checkAsyncStatus(
                     $tx['service_slug'],
                     $tx['variant_key'],
-                    $tx['provider_ticket_id'],
+                    (string)($tx['provider_ticket_id'] ?? ''),
                     $tx['input_summary'] // passed for tracking ID fallback lookup
                 );
             } else {
@@ -487,6 +487,10 @@ class ApiStatusController
             // Provider failed — execute non-refundable processing fee partial refund
             $pricePaid  = (float)($tx['price_paid'] ?? 0.00);
             $penaltyFee = (float)($tx['failure_penalty_fee'] ?? 0.00);
+            $providerName = !empty($tx['provider']) ? strtolower(trim($tx['provider'])) : (!empty($tx['provider_name']) ? strtolower(trim($tx['provider_name'])) : 'techhub');
+            if ($penaltyFee <= 0 && $providerName === 's8v' && in_array($tx['service_slug'] ?? '', ['personalization', 'nin-personalization'], true)) {
+                $penaltyFee = 100.00;
+            }
 
             // Refund = Paid minus Penalty Fee (e.g. ₦1,000 - ₦100 = ₦900)
             $refundAmount = max(0.00, $pricePaid - $penaltyFee);

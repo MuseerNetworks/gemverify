@@ -62,7 +62,7 @@ class S8VWebhookController
         $tx = null;
         if (!empty($ticketId)) {
             $stmt = $this->db->prepare("
-                SELECT at.*, s.name AS service_name, {$penaltyCol}, sp.price AS price_paid
+                SELECT at.*, s.name AS service_name, s.slug AS service_slug, {$penaltyCol}, sp.price AS price_paid
                 FROM api_transactions at
                 JOIN services s ON s.id = at.service_id
                 JOIN service_pricing sp ON sp.id = at.pricing_id
@@ -75,7 +75,7 @@ class S8VWebhookController
 
         if (!$tx && !empty($trackingId)) {
             $stmt = $this->db->prepare("
-                SELECT at.*, s.name AS service_name, {$penaltyCol}, sp.price AS price_paid
+                SELECT at.*, s.name AS service_name, s.slug AS service_slug, {$penaltyCol}, sp.price AS price_paid
                 FROM api_transactions at
                 JOIN services s ON s.id = at.service_id
                 JOIN service_pricing sp ON sp.id = at.pricing_id
@@ -89,7 +89,7 @@ class S8VWebhookController
 
         if (!$tx && !empty($nin)) {
             $stmt = $this->db->prepare("
-                SELECT at.*, s.name AS service_name, {$penaltyCol}, sp.price AS price_paid
+                SELECT at.*, s.name AS service_name, s.slug AS service_slug, {$penaltyCol}, sp.price AS price_paid
                 FROM api_transactions at
                 JOIN services s ON s.id = at.service_id
                 JOIN service_pricing sp ON sp.id = at.pricing_id
