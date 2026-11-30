@@ -139,7 +139,7 @@ class ApiStatusController
                     sp.price AS price_paid
                 FROM api_transactions at
                 JOIN services s  ON s.id  = at.service_id
-                JOIN service_pricing sp ON sp.id = at.pricing_id
+                LEFT JOIN service_pricing sp ON sp.id = at.pricing_id
                 WHERE {$whereClause}
                 ORDER BY at.submitted_at DESC
                 LIMIT ? OFFSET ?

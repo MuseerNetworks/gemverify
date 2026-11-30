@@ -127,7 +127,7 @@ class UserController {
         $total = (int) $cStmt->fetchColumn();
         
         $stmt = $db->prepare("
-            SELECT id, title, message, type, is_read, created_at 
+            SELECT id, title, body AS message, type, is_read, created_at 
             FROM notifications 
             WHERE user_id = :user_id 
             ORDER BY created_at DESC 
