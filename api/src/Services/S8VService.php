@@ -123,31 +123,128 @@ class S8VService implements VerificationProviderInterface
 
         $res = $this->client->post('personalization', $payload);
 
-        // Pre-flight or HTTP 402 rejection: 100% safe to refund immediately
+        $respData   = is_array($res['data'] ?? null) ? $res['data'] : [];
+        $httpCode   = (int)($res['http_code'] ?? 0);
+        $errCode    = (string)($res['error_code'] ?? '');
+        $rawAll     = json_encode($respData, JSON_UNESCAPED_SLASHES) ?: '';
+        $rawMsg     = (string)($respData['message'] ?? $respData['error'] ?? $respData['reason'] ?? $res['error_message'] ?? '');
+        $respStatus = strtolower(trim((string)($respData['status'] ?? '')));
+
+        $isUnchargedRejection = (
+            $httpCode === 402 ||
+            $httpCode === 401 ||
+            $httpCode === 403 ||
+            $errCode === 'PROVIDER_INSUFFICIENT_BALANCE'
+        );
+
+        $isAmbiguousTransport = (
+            $httpCode === 0 ||
+            $httpCode >= 500 ||
+            in_array($errCode, ['CURL_ERROR', 'INVALID_JSON'], true)
+        );
+
+        $isIpe = (
+            preg_match('/\bipe\b/i', $rawMsg) ||
+            preg_match('/clearance/i', $rawMsg) ||
+            preg_match('/\bipe\b/i', $rawAll) ||
+            preg_match('/clearance/i', $rawAll)
+        );
+
+        $isExplicitChargedFailure = (
+            in_array($respStatus, ['failed', 'rejected'], true) ||
+            $isIpe ||
+            ($httpCode === 200 && ($respData['success'] ?? null) === false) ||
+            stripos($rawMsg, 'no record') !== false ||
+            stripos($rawMsg, 'not found') !== false ||
+            stripos($rawMsg, 'no matching') !== false
+        );
+
         if (!$res['success']) {
+            if ($isUnchargedRejection) {
+                return [
+                    'success'                   => false,
+                    'provider_accepted'         => false,
+                    'ticket_id'                 => null,
+                    'provider_status'           => 'rejected',
+                    'provider_financial_status' => 'not_charged',
+                    'safe_to_refund'            => true,
+                    'requires_reconciliation'   => false,
+                    'error_message'             => $rawMsg ?: 'Personalization submission rejected by gateway.',
+                    'error_code'                => $errCode ?: 'SUBMISSION_FAILED',
+                    'data'                      => $respData
+                ];
+            }
+
+            if ($isAmbiguousTransport) {
+                return [
+                    'success'                   => false,
+                    'provider_accepted'         => false,
+                    'ticket_id'                 => null,
+                    'provider_status'           => 'unknown',
+                    'provider_financial_status' => 'unknown',
+                    'safe_to_refund'            => false,
+                    'requires_reconciliation'   => true,
+                    'error_message'             => $rawMsg ?: 'Connection to verification service timed out. Please check status shortly.',
+                    'error_code'                => $errCode ?: 'AMBIGUOUS_TIMEOUT',
+                    'data'                      => $respData
+                ];
+            }
+
+            if ($isExplicitChargedFailure) {
+                return [
+                    'success'                   => false,
+                    'provider_accepted'         => false,
+                    'is_failed'                 => true,
+                    'ticket_id'                 => isset($respData['id']) ? (string)$respData['id'] : null,
+                    'provider_status'           => 'failed',
+                    'provider_financial_status' => 'charged',
+                    'safe_to_refund'            => false,
+                    'requires_reconciliation'   => false,
+                    'error_message'             => $isIpe ? 'Tracking ID has IPE (Send for clearance).' : ($rawMsg ?: 'No matching record found for this tracking ID on identity registry.'),
+                    'error_code'                => $isIpe ? 'FAILED_IPE_CLEARANCE_REQUIRED' : 'FAILED_RECORD_NOT_FOUND',
+                    'data'                      => $respData
+                ];
+            }
+
+            // Other 4xx errors without charged failure indicators: safe to refund
             return [
                 'success'                   => false,
                 'provider_accepted'         => false,
                 'ticket_id'                 => null,
                 'provider_status'           => 'rejected',
                 'provider_financial_status' => 'not_charged',
-                'safe_to_refund'            => true,
-                'requires_reconciliation'   => false,
-                'error_message'             => $res['error_message'] ?? 'Personalization submission rejected by gateway.',
-                'error_code'                => $res['error_code'] ?? 'SUBMISSION_FAILED',
-                'data'                      => $res['data'] ?? []
+                'safe_to_refund'            => ($httpCode >= 400 && $httpCode < 500),
+                'requires_reconciliation'   => !($httpCode >= 400 && $httpCode < 500),
+                'error_message'             => $rawMsg ?: 'Personalization submission rejected by gateway.',
+                'error_code'                => $errCode ?: 'SUBMISSION_FAILED',
+                'data'                      => $respData
             ];
         }
 
-        $respData = $res['data'];
+        if ($isExplicitChargedFailure) {
+            return [
+                'success'                   => false,
+                'provider_accepted'         => false,
+                'is_failed'                 => true,
+                'ticket_id'                 => isset($respData['id']) ? (string)$respData['id'] : null,
+                'provider_status'           => 'failed',
+                'provider_financial_status' => 'charged',
+                'safe_to_refund'            => false,
+                'requires_reconciliation'   => false,
+                'error_message'             => $isIpe ? 'Tracking ID has IPE (Send for clearance).' : ($rawMsg ?: 'No matching record found for this tracking ID on identity registry.'),
+                'error_code'                => $isIpe ? 'FAILED_IPE_CLEARANCE_REQUIRED' : 'FAILED_RECORD_NOT_FOUND',
+                'data'                      => $respData
+            ];
+        }
+
         $ticketId = $respData['id'] ?? null;
-        $status   = strtolower((string)($respData['status'] ?? 'in-progress'));
+        $status   = $respStatus ?: 'in-progress';
 
         // S8V accepted request -> returns id and status 'In-Progress'
         return [
             'success'                   => true,
             'provider_accepted'         => true,
-            'ticket_id'                 => (string)$ticketId,
+            'ticket_id'                 => $ticketId !== null ? (string)$ticketId : null,
             'provider_status'           => $status === 'successful' ? 'completed' : 'processing',
             'provider_financial_status' => 'charged',
             'safe_to_refund'            => false, // Cannot auto-refund full fee, job in-flight

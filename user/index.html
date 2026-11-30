@@ -2570,19 +2570,19 @@ function ServiceHistoryTable({ serviceSlug, requests = [], loading = false, erro
                         headers: { "Authorization": "Bearer " + token }
                       });
                       let json = await res.json();
-                      if (json.success) {
+                      if (res.ok && json.success) {
                         let status = (json.data?.status || "processing").toLowerCase();
                         if (status === "completed") {
                           try { window.gvShowResultModal(json.data?.tx || r, r); } catch(me) { alert("Result ready! Ref: " + r.reference); }
                         } else if (status === "failed" || status === "rejected" || status === "refunded") {
                           try { window.gvShowResultModal(json.data?.tx || r, r); } catch(me) { alert("Status: " + status.toUpperCase()); }
                         } else {
-                          let msg = json.message || ("Status: " + status.toUpperCase());
+                          let msg = json.data?.message || (json.message && json.message !== "Success" ? json.message : "") || ("Status: " + status.toUpperCase());
                           try { window.gvShowToast(msg, "info"); } catch(_) { alert(msg); }
                         }
                         if (typeof onRefresh === "function") onRefresh();
                       } else {
-                        let msg = json.message || "Failed to check status";
+                        let msg = json.data?.message || json.message || ("Failed to check status (HTTP " + res.status + ")");
                         try { window.gvShowToast(msg, "error"); } catch(_) { alert(msg); }
                       }
                     } catch(e) {
@@ -2689,19 +2689,19 @@ function ServiceHistoryTable({ serviceSlug, requests = [], loading = false, erro
                   headers: { "Authorization": "Bearer " + token }
                 });
                 let json = await res.json();
-                if (json.success) {
+                if (res.ok && json.success) {
                   let status = (json.data?.status || "processing").toLowerCase();
                   if (status === "completed") {
                     try { window.gvShowResultModal(json.data?.tx || r, r); } catch(me) { alert("Result ready! Ref: " + r.reference); }
                   } else if (status === "failed" || status === "rejected" || status === "refunded") {
                     try { window.gvShowResultModal(json.data?.tx || r, r); } catch(me) { alert("Status: " + status.toUpperCase()); }
                   } else {
-                    let msg = json.message || ("Status: " + status.toUpperCase());
+                    let msg = json.data?.message || (json.message && json.message !== "Success" ? json.message : "") || ("Status: " + status.toUpperCase());
                     try { window.gvShowToast(msg, "info"); } catch(_) { alert(msg); }
                   }
                   if (typeof onRefresh === "function") onRefresh();
                 } else {
-                  let msg = json.message || "Failed to check status";
+                  let msg = json.data?.message || json.message || ("Failed to check status (HTTP " + res.status + ")");
                   try { window.gvShowToast(msg, "error"); } catch(_) { alert(msg); }
                 }
               } catch(e) {

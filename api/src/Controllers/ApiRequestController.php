@@ -486,6 +486,84 @@ class ApiRequestController
 
             } else {
                 // ── CASE B: PROVIDER DID NOT RETURN IMMEDIATE SUCCESS ──────────────
+                // B1: Explicit charged failure on S8V (e.g. No Record Found / IPE) -> apply processing fee & partial refund
+                if (!empty($providerResult['is_failed']) && $providerChargeState === 'charged' && $activeProvider === 's8v') {
+                    $penaltyFee = (float)($svcRow['failure_penalty_fee'] ?? 100.00);
+                    if ($penaltyFee <= 0 && in_array($serviceSlug, ['personalization', 'nin-personalization'], true)) {
+                        $penaltyFee = 100.00;
+                    }
+                    $refundAmount = max(0.00, $price - $penaltyFee);
+
+                    if ($refundAmount > 0) {
+                        $penaltyText = $penaltyFee > 0
+                            ? " (₦" . number_format($refundAmount, 2) . " refunded, ₦" . number_format($penaltyFee, 2) . " processing fee applied)"
+                            : "";
+                        $this->walletService->creditAtomically(
+                            $this->userId,
+                            $refundAmount,
+                            "Refund: {$serviceName}{$penaltyText} — Ref: {$gvReference}",
+                            $apiTxId
+                        );
+                    }
+
+                    $userReason   = $rawMsg ?: 'No matching record found on identity registry for this request.';
+                    $feeNotice    = $penaltyFee > 0
+                        ? " ₦" . number_format($penaltyFee, 2) . " processing fee applied. ₦" . number_format($refundAmount, 2) . " returned to wallet."
+                        : " Full fee refunded to wallet.";
+                    $fullErrorMsg = (stripos($userReason, 'processing fee applied') !== false || stripos($userReason, 'returned to wallet') !== false)
+                        ? $userReason
+                        : $userReason . $feeNotice;
+                    $finalErrCode = $errorCode ?: 'FAILED_RECORD_NOT_FOUND';
+                    $resultDataJson = !empty($providerResult['data']) ? json_encode($providerResult['data']) : null;
+
+                    $txCols = $this->db->query("SHOW COLUMNS FROM api_transactions")->fetchAll(PDO::FETCH_COLUMN);
+                    $updateSets = [
+                        "gv_status = 'failed'",
+                        "provider_status = 'failed'",
+                        "provider_financial_status = 'charged'",
+                        "refund_issued = 1",
+                        "error_message = ?",
+                        "provider_responded_at = NOW()",
+                        "completed_at = NOW()",
+                    ];
+                    $params = [$fullErrorMsg];
+                    if (in_array('penalty_deducted', $txCols, true)) { $updateSets[] = "penalty_deducted = ?"; $params[] = $penaltyFee; }
+                    if (in_array('refund_amount', $txCols, true))    { $updateSets[] = "refund_amount = ?";    $params[] = $refundAmount; }
+                    if (in_array('error_code', $txCols, true))       { $updateSets[] = "error_code = ?";       $params[] = $finalErrCode; }
+                    if (in_array('result_data', $txCols, true) && $resultDataJson) { $updateSets[] = "result_data = ?"; $params[] = $resultDataJson; }
+                    if ($ticketId !== null) { $updateSets[] = "provider_ticket_id = ?"; $params[] = $ticketId; }
+                    $params[] = $apiTxId;
+
+                    $this->db->prepare("UPDATE api_transactions SET " . implode(", ", $updateSets) . " WHERE id = ?")
+                             ->execute($params);
+
+                    $this->auditService->log(
+                        'API_REQUEST_CHARGED_FAIL',
+                        $apiTxId,
+                        'system',
+                        null,
+                        null,
+                        ['refund_issued' => 1, 'refund_amount' => $refundAmount, 'penalty_deducted' => $penaltyFee],
+                        "Charged failure for {$gvReference}: [{$finalErrCode}] {$userReason}"
+                    );
+
+                    $balanceAfter = $this->walletService->getBalance($this->userId);
+
+                    Response::error(
+                        $fullErrorMsg,
+                        [
+                            'gv_reference'         => $gvReference,
+                            'error_code'           => $finalErrCode,
+                            'refunded'             => $refundAmount > 0,
+                            'refund_amount'        => $refundAmount,
+                            'penalty_deducted'     => $penaltyFee,
+                            'wallet_balance_after' => $balanceAfter,
+                        ],
+                        422
+                    );
+                    return;
+                }
+
                 // RULE: Automatic refund is ONLY allowed if safe_to_refund is strictly TRUE
                 // (e.g. transport failed before reaching server OR provider explicitly rejected before debit).
                 if ($safeToRefund && $price > 0) {
@@ -815,7 +893,22 @@ class ApiRequestController
             return;
         }
 
-        if (empty($tx['provider_ticket_id'])) {
+        $activeProvider = !empty($tx['provider']) ? strtolower(trim($tx['provider'])) : (!empty($tx['provider_name']) ? strtolower(trim($tx['provider_name'])) : 'techhub');
+
+        $trackingIdForFallback = null;
+        if ($activeProvider === 's8v') {
+            if (!empty($tx['input_summary']) && preg_match('/(?:tracking[:=]\s*|tracking_id[:=]\s*|^)([a-zA-Z0-9]{10,25})/i', $tx['input_summary'], $m)) {
+                $trackingIdForFallback = $m[1];
+            } elseif (!empty($tx['form_data'])) {
+                $fd = is_array($tx['form_data']) ? $tx['form_data'] : json_decode($tx['form_data'] ?? '', true);
+                if (is_array($fd)) {
+                    $trackingIdForFallback = $fd['tracking_id'] ?? $fd['tracking'] ?? null;
+                }
+            }
+            if ($trackingIdForFallback === 'IPE') $trackingIdForFallback = null;
+        }
+
+        if (empty($tx['provider_ticket_id']) && empty($trackingIdForFallback)) {
             Response::success([
                 'gv_reference' => $tx['gv_reference'],
                 'status'       => $tx['gv_status'],
@@ -824,8 +917,6 @@ class ApiRequestController
             ]);
             return;
         }
-
-        $activeProvider = !empty($tx['provider']) ? strtolower(trim($tx['provider'])) : (!empty($tx['provider_name']) ? strtolower(trim($tx['provider_name'])) : 'techhub');
 
         $isPersonalization = in_array($tx['service_slug'] ?? '', ['personalization', 'nin-personalization'], true);
 
@@ -943,7 +1034,7 @@ class ApiRequestController
                 $statusResult = $this->s8vService->checkAsyncStatus(
                     $tx['service_slug'] ?? 'nin-personalization',
                     $tx['variant_key'] ?? null,
-                    $tx['provider_ticket_id'],
+                    (string)($tx['provider_ticket_id'] ?? ''),
                     $trackingIdForCheck ?: ($tx['input_summary'] ?? null)
                 );
             } else {
@@ -1146,9 +1237,25 @@ class ApiRequestController
             } else {
                 $providerError = $statusResult['error_message'] ?? 'Could not retrieve status from registry gateway at this time.';
                 error_log("[ApiRequestController] {$activeProvider} status check note: " . $providerError);
+                Response::error(
+                    $providerError,
+                    [
+                        'gv_reference' => $tx['gv_reference'],
+                        'status'       => $tx['gv_status'],
+                        'error_code'   => $statusResult['error_code'] ?? null,
+                    ],
+                    502
+                );
+                return;
             }
         } catch (\Throwable $e) {
             error_log('[ApiRequestController] Live checkStatus error: ' . $e->getMessage());
+            Response::error(
+                'Status check error: ' . $e->getMessage(),
+                ['gv_reference' => $tx['gv_reference'], 'status' => $tx['gv_status']],
+                502
+            );
+            return;
         }
 
         $statusLabel = match($tx['gv_status']) {
