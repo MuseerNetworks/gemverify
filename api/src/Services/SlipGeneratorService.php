@@ -20,6 +20,7 @@ class SlipGeneratorService
     private const FONT_OCRB         = __DIR__ . '/../../../assets/fonts/OCRB10PitchBT-Regular.ttf';
     private const TEMPLATE_BVN_FULL = __DIR__ . '/../../../assets/img/templates/bvn_full_details_a4.jpg';
     private const TEMPLATE_BVN_PREMIUM = __DIR__ . '/../../../assets/img/templates/bvn_premium_a4.jpg';
+    private const TEMPLATE_BVN_PREMIUM_BACK = __DIR__ . '/../../../assets/img/templates/bvn_premium_back.jpg';
     private const FONT_ARIAL        = __DIR__ . '/../../../assets/fonts/arial.ttf';
     private const FONT_ARIAL_BOLD   = __DIR__ . '/../../../assets/fonts/arialbd.ttf';
 
@@ -52,30 +53,91 @@ class SlipGeneratorService
             $first = strtoupper((string)self::value($payload, ['firstName', 'first_name', 'firstname', 'givenName']));
             $last = strtoupper((string)self::value($payload, ['lastName', 'last_name', 'lastname', 'surname']));
             $middle = strtoupper((string)self::value($payload, ['middleName', 'middle_name', 'middlename', 'otherName']));
-            $dob = strtoupper(self::formatDate((string)self::value($payload, ['dateOfBirth', 'date_of_birth', 'dob', 'birthDate'])));
+            $dob = self::formatDate((string)self::value($payload, ['dateOfBirth', 'date_of_birth', 'dob', 'birthDate']));
             $gender = strtoupper(substr((string)self::value($payload, ['gender', 'sex']), 0, 1));
 
             if ($variant === 'premium') {
-                // Coordinates are normalized against the approved combined A4 front/back artwork.
-                self::drawText($canvas, $last, (int)($w * .277), (int)($h * .184), 18, self::FONT_ARIAL_BOLD, $black);
-                self::drawText($canvas, trim($first . ' ' . $middle), (int)($w * .277), (int)($h * .250), 17, self::FONT_ARIAL_BOLD, $black);
-                self::drawText($canvas, $dob ?: 'N/A', (int)($w * .277), (int)($h * .322), 17, self::FONT_ARIAL_BOLD, $black);
-                self::drawText($canvas, $gender ?: 'N/A', (int)($w * .545), (int)($h * .322), 17, self::FONT_ARIAL_BOLD, $black);
-                self::drawText($canvas, $date, (int)($w * .705), (int)($h * .358), 15, self::FONT_ARIAL_BOLD, $black);
-                self::drawText($canvas, implode(' ', str_split($bvn, 4)), (int)($w * .155), (int)($h * .425), 24, self::FONT_ARIAL_BOLD, $black);
-                self::placePhoto($canvas, self::value($payload, ['photo', 'image', 'passport', 'passportPhoto']), (int)($w * .055), (int)($h * .180), (int)($w * .155), (int)($h * .190));
+                if (!is_file(self::TEMPLATE_BVN_PREMIUM_BACK) || !is_file(self::FONT_OCRB)) {
+                    return ['success' => false, 'error' => 'BVN Premium back template or OCR-B font is not available on the server.'];
+                }
+
+                // ── BVN Premium Front Card (1024×624 landscape) — pixel-calibrated ─────
+                // Photo box: X=87, Y=189, W=174, H=223 (fits inside 1px template border 86..261, 188..412)
+                self::placePhoto($canvas, self::value($payload, ['photo', 'image', 'passport', 'passportPhoto']), 87, 189, 174, 223);
+
+                // Names: ALL CAPS. Other names = "FIRSTNAME[, MIDDLENAME]"
+                $otherNames = $first;
+                if (!empty($middle)) $otherNames .= ', ' . $middle;
+
+                // Issue date: Title Case
+                $dateTitle = date('d M Y');
+
+                // SURNAME — X=325, baseline Y=254, 20pt bold
+                self::drawText($canvas, $last,          325, 254, 20, self::FONT_ARIAL_BOLD, $black);
+                // FIRST NAME/OTHER NAME — X=326, baseline Y=355, 19pt bold
+                self::drawText($canvas, $otherNames,    326, 355, 19, self::FONT_ARIAL_BOLD, $black);
+                // DATE OF BIRTH — X=325, baseline Y=452, 20pt bold
+                self::drawText($canvas, $dob ?: 'N/A',  325, 452, 20, self::FONT_ARIAL_BOLD, $black);
+                // GENDER — X=601, baseline Y=450, 20pt bold
+                self::drawText($canvas, $gender ?: '',   601, 450, 20, self::FONT_ARIAL_BOLD, $black);
+                // ISSUE DATE — centered under "ISSUE DATE" label (x=816..974, center=895), baseline Y=452, 20pt bold
+                $dateBbox = imagettfbbox(20, 0, self::FONT_ARIAL_BOLD, $dateTitle);
+                $dateW = abs($dateBbox[4] - $dateBbox[0]);
+                $dateX = (int)round(895 - ($dateW / 2));
+                self::drawText($canvas, $dateTitle,      $dateX, 452, 20, self::FONT_ARIAL_BOLD, $black);
+
+                // BVN digits are rendered in the A4 PDF layer using OCRB10PitchBT-Regular at 22.00 pt
+                $cleanBvn = preg_replace('/\D/', '', $bvn);
+                $bvnFmt = strlen($cleanBvn) === 11
+                    ? (substr($cleanBvn, 0, 4) . ' ' . substr($cleanBvn, 4, 3) . ' ' . substr($cleanBvn, 7, 4))
+                    : $cleanBvn;
+
+                ob_start();
+                imagejpeg($canvas, null, 92);
+                $frontJpeg = ob_get_clean();
+                imagedestroy($canvas);
+
+                $backJpeg = file_get_contents(self::TEMPLATE_BVN_PREMIUM_BACK);
+                $pdf = self::assembleBvnPremiumA4Pdf($frontJpeg, $backJpeg, $bvnFmt);
+
+                return [
+                    'success' => true,
+                    'pdf_base64' => 'data:application/pdf;base64,' . base64_encode($pdf),
+                    'filename' => 'BVN_PREMIUM_SLIP_' . $bvn . '.pdf'
+                ];
             } else {
-                self::drawText($canvas, $date, (int)($w * .695), (int)($h * .129), 16, self::FONT_ARIAL_BOLD, $black);
-                self::placePhoto($canvas, self::value($payload, ['photo', 'image', 'passport', 'passportPhoto']), (int)($w * .058), (int)($h * .190), (int)($w * .300), (int)($h * .300));
+                // Date next to "Date:" header at top-right
+                self::drawText($canvas, $date, 1860, 432, 28, self::FONT_ARIAL_BOLD, $black);
+
+                // Photo box on left: X=144, Y=469, W=747, H=996
+                self::placePhoto($canvas, self::value($payload, ['photo', 'image', 'passport', 'passportPhoto']), 144, 469, 747, 996);
+
+                // 13 Rows in the right-hand data column (X=1490, row start Y=548, row height=99)
                 $rows = [
-                    $bvn, self::value($payload, ['nin', 'NIN', 'idNumber']), $first, $last, $middle,
-                    self::value($payload, ['phone', 'phoneNumber', 'phone_number', 'mobile']), self::value($payload, ['email', 'emailAddress']),
-                    $dob, $gender, self::value($payload, ['enrollmentBank', 'enrolmentBank', 'bankName', 'bank']),
-                    self::value($payload, ['enrollmentBranch', 'enrolmentBranch', 'branch']), self::formatDate((string)self::value($payload, ['registrationDate', 'registration_date'])),
+                    $bvn,
+                    self::value($payload, ['nin', 'NIN', 'idNumber']),
+                    $first,
+                    $last,
+                    $middle,
+                    self::value($payload, ['phone', 'phoneNumber', 'phone_number', 'mobile']),
+                    self::value($payload, ['email', 'emailAddress']),
+                    $dob,
+                    $gender,
+                    self::value($payload, ['enrollmentBank', 'enrolmentBank', 'bankName', 'bank']),
+                    self::value($payload, ['enrollmentBranch', 'enrolmentBranch', 'branch']),
+                    self::formatDate((string)self::value($payload, ['registrationDate', 'registration_date'])),
                     self::value($payload, ['address', 'residentialAddress'])
                 ];
+
+                $valX = 1490;
+                $rowStartY = 548;
+                $rowH = 99;
                 foreach ($rows as $i => $value) {
-                    self::drawText($canvas, strtoupper(trim((string)$value) ?: 'N/A'), (int)($w * .436), (int)($h * (.224 + $i * .042)), 12, self::FONT_ARIAL, $black);
+                    $baselineY = (int)($rowStartY + ($i * $rowH) + 63);
+                    $valStr = strtoupper(trim((string)$value) ?: 'N/A');
+                    $fontSize = (strlen($valStr) > 28) ? 22 : 26;
+                    $font = ($i <= 4) ? self::FONT_ARIAL_BOLD : self::FONT_ARIAL;
+                    self::drawText($canvas, $valStr, $valX, $baselineY, $fontSize, $font, $black);
                 }
             }
 
@@ -97,8 +159,106 @@ class SlipGeneratorService
     private static function value(array $data, array $keys): string { foreach ($keys as $key) if (isset($data[$key]) && $data[$key] !== '') return (string)$data[$key]; return ''; }
     private static function formatDate(string $date): string { $time = strtotime($date); return $time ? date('d M Y', $time) : ''; }
     private static function drawText($image, string $text, int $x, int $y, int $size, string $font, int $color): void { if ($text !== '') @imagettftext($image, $size, 0, $x, $y, $color, $font, $text); }
-    private static function placePhoto($canvas, string $raw, int $x, int $y, int $w, int $h): void { if ($raw === '') return; if (str_contains($raw, ',')) $raw = explode(',', $raw, 2)[1]; $binary = base64_decode($raw, true); if ($binary === false) return; $photo = @imagecreatefromstring($binary); if (!$photo) return; imagecopyresampled($canvas, $photo, $x, $y, 0, 0, $w, $h, imagesx($photo), imagesy($photo)); imagedestroy($photo); }
+    private static function placePhoto($canvas, ?string $raw, int $x, int $y, int $w, int $h): void {
+        $photo = null;
+        if (!empty($raw)) {
+            if (str_contains($raw, ',')) $raw = explode(',', $raw, 2)[1];
+            $binary = base64_decode($raw, true);
+            if ($binary !== false) $photo = @imagecreatefromstring($binary);
+        }
+        if ($photo) {
+            imagecopyresampled($canvas, $photo, $x, $y, 0, 0, $w, $h, imagesx($photo), imagesy($photo));
+            imagedestroy($photo);
+        } else {
+            $grey = imagecolorallocate($canvas, 235, 235, 235);
+            imagefilledrectangle($canvas, $x, $y, $x + $w - 1, $y + $h - 1, $grey);
+        }
+    }
     private static function singleImageA4Pdf(string $jpg, int $w, int $h): string { $stream = gzcompress("q 595.28 0 0 841.89 0 0 cm /I1 Do Q\n", 9); $out = "%PDF-1.4\n"; $offsets=[]; $add=function($n,$body) use (&$out,&$offsets){$offsets[$n]=strlen($out);$out.="$n 0 obj\n$body\nendobj\n";}; $add(1,'<< /Type /Catalog /Pages 2 0 R >>'); $add(2,'<< /Type /Pages /Kids [3 0 R] /Count 1 >>'); $add(3,'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /XObject << /I1 5 0 R >> >> /Contents 4 0 R >>'); $add(4,"<< /Filter /FlateDecode /Length ".strlen($stream)." >>\nstream\n$stream\nendstream"); $add(5,"<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ".strlen($jpg)." >>\nstream\n$jpg\nendstream"); $xref=strlen($out); $out.="xref\n0 6\n0000000000 65535 f \n"; for($i=1;$i<=5;$i++) $out.=sprintf('%010d 00000 n ', $offsets[$i])."\n"; return $out."trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n"; }
+
+    /**
+     * Assemble BVN Premium A4 PDF with Front & Back ID-card-sized faces (255.12 x 155.46 pt)
+     * and OCRB10PitchBT-Regular 22.00 pt BVN digits (matching NIN Premium).
+     */
+    private static function assembleBvnPremiumA4Pdf(string $frontJpeg, string $backJpeg, string $bvnFmt): string
+    {
+        $fontOcrbData = file_get_contents(self::FONT_OCRB);
+        $fontOcrbComp = gzcompress($fontOcrbData, 9);
+        $fontOcrbLen  = strlen($fontOcrbData);
+
+        $cardW = 255.12;
+        $cardH = 155.46; // 255.12 * (624 / 1024)
+        $cardX = 170.08; // (595.28 - 255.12) / 2
+        $frontY = 540.00;
+        $backY  = 374.00;
+
+        $t1 = "Please find below your High Resolution BVN Slip.";
+        $t2 = "You may cut it out of the paper, fold and laminate as desired.";
+        $t3 = "Please DO NOT allow others to make copies of your BVN Slip.";
+
+        // Center OCR-B 18.00 pt BVN digits (600/1000 * 18.00 = 10.80 pt per char) matching reference x=255..820 (center=538/1024)
+        $bvnTextW = strlen($bvnFmt) * 10.80;
+        $headingCenterX = $cardX + (538.0 / 1024.0) * $cardW;
+        $bvnX = number_format($headingCenterX - ($bvnTextW / 2), 2, '.', '');
+        $bvnY = number_format($frontY + 12.00, 2, '.', '');
+
+        $stream  = "2 J\n0.57 w\n";
+        $stream .= "BT /F2 11.00 Tf ET\n";
+        $stream .= "q 0.000 g BT 163.00 800.32 Td ($t1) Tj ET Q\n";
+        $stream .= "q 0.000 g BT 138.40 786.15 Td ($t2) Tj ET Q\n";
+        $stream .= "q 0.000 g BT 138.09 771.97 Td ($t3) Tj ET Q\n";
+        // Front card + cut border
+        $stream .= "q {$cardW} 0 0 {$cardH} {$cardX} {$frontY} cm /I1 Do Q\n";
+        $stream .= "q 0.75 w 0.65 0.65 0.65 RG {$cardX} {$frontY} {$cardW} {$cardH} re S Q\n";
+        // Back card + cut border
+        $stream .= "q {$cardW} 0 0 {$cardH} {$cardX} {$backY} cm /I2 Do Q\n";
+        $stream .= "q 0.75 w 0.65 0.65 0.65 RG {$cardX} {$backY} {$cardW} {$cardH} re S Q\n";
+        // BVN digits in OCRB10PitchBT-Regular 18.00 pt (dark navy)
+        $stream .= "BT /F1 18.00 Tf ET\n";
+        $stream .= "q 0.039 0.078 0.392 rg BT {$bvnX} {$bvnY} Td ($bvnFmt) Tj ET Q\n";
+
+        $streamComp = gzcompress($stream, 9);
+        $streamLen  = strlen($streamComp);
+        $frontLen   = strlen($frontJpeg);
+        $backLen    = strlen($backJpeg);
+
+        $out = "%PDF-1.4\n";
+        $offsets = [];
+        $addObj = function($num, $body) use (&$out, &$offsets) {
+            $offsets[$num] = strlen($out);
+            $out .= "$num 0 obj\n$body\nendobj\n";
+        };
+
+        $addObj(1, "<</Type /Pages /Kids [3 0 R ] /Count 1 /MediaBox [0 0 595.28 841.89] >>");
+        $addObj(2, "<</ProcSet [/PDF /Text /ImageB /ImageC /ImageI] /Font << /F1 7 0 R /F2 10 0 R >> /XObject << /I1 11 0 R /I2 12 0 R >> >>");
+        $addObj(3, "<</Type /Page /Parent 1 0 R /Resources 2 0 R /Contents 4 0 R >>");
+        $addObj(4, "<</Filter /FlateDecode /Length $streamLen >>\nstream\n" . $streamComp . "\nendstream");
+        $addObj(5, "<</Length " . strlen($fontOcrbComp) . " /Filter /FlateDecode /Length1 $fontOcrbLen >>\nstream\n" . $fontOcrbComp . "\nendstream");
+
+        $cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo <</Registry (Adobe) /Ordering (UCS) /Supplement 0>> def\n/CMapName /Custom-ToUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n1 beginbfrange\n<20> <7E> <0020>\nendbfrange\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
+        $cmapComp = gzcompress($cmap, 9);
+        $addObj(6, "<</Filter /FlateDecode /Length " . strlen($cmapComp) . " >>\nstream\n" . $cmapComp . "\nendstream");
+
+        $widths = "[ " . implode(" ", array_fill(0, 224, 600)) . " ]";
+        $addObj(7, "<</Type /Font /BaseFont /AAAAAA+OCRB10PitchBT-Regular /Subtype /TrueType /FirstChar 32 /LastChar 255 /Widths $widths /FontDescriptor 9 0 R /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>");
+        $addObj(8, $widths);
+        $addObj(9, "<</Type /FontDescriptor /FontName /AAAAAA+OCRB10PitchBT-Regular /Ascent 760 /Descent -240 /CapHeight 760 /Flags 32 /FontBBox [-4 -289 1803 741] /ItalicAngle 0 /StemV 70 /MissingWidth 602 /FontFile2 5 0 R >>");
+        $addObj(10, "<</Type /Font /BaseFont /Helvetica-Bold /Subtype /Type1 /Encoding /WinAnsiEncoding >>");
+        $addObj(11, "<</Type /XObject /Subtype /Image /Width 1024 /Height 624 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length $frontLen >>\nstream\n" . $frontJpeg . "\nendstream");
+        $addObj(12, "<</Type /XObject /Subtype /Image /Width 1024 /Height 624 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length $backLen >>\nstream\n" . $backJpeg . "\nendstream");
+
+        $catalogNum = 13;
+        $addObj($catalogNum, "<</Type /Catalog /Pages 1 0 R >>");
+
+        $xrefOffset = strlen($out);
+        $out .= "xref\n0 " . ($catalogNum + 1) . "\n0000000000 65535 f \n";
+        for ($i = 1; $i <= $catalogNum; $i++) {
+            $out .= sprintf("%010d 00000 n \n", $offsets[$i]);
+        }
+        $out .= "trailer\n<</Size " . ($catalogNum + 1) . " /Root {$catalogNum} 0 R >>\nstartxref\n{$xrefOffset}\n%%EOF\n";
+
+        return $out;
+    }
 
     /**
      * Generate an official A4 PDF NIN Slip from citizen data.
