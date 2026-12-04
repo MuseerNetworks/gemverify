@@ -153,7 +153,9 @@ class RecordDocsService
         // Auto-generate high-res NIN PDF slip for NIN verifications
         if ($slug === 'nin-verification' && is_array($citizenData)) {
             if (!empty($variantKey)) {
-                $citizenData['slip_type'] = $variantKey;
+                $citizenData['template_type'] = $variantKey;
+                $citizenData['slip_type']     = $variantKey;
+                $citizenData['variant_key']   = $variantKey;
             }
             require_once __DIR__ . '/SlipGeneratorService.php';
             $slipRes = SlipGeneratorService::generateNinSlip($citizenData);

@@ -2158,7 +2158,7 @@ let K=(F,L,j)=>{setPayError("");E({open:!0,service:F,amount:L,meta:j})};window._
     if (!identPayload && metaCleaned.first_name) identPayload = (metaCleaned.first_name + (metaCleaned.last_name || "")).toLowerCase().replace(/[^a-z0-9]/g, "");
     let timeBucket = Math.floor(Date.now() / 180000); 
     let idempotencyKey = identPayload 
-      ? ("IDEM-" + (serviceSlug || "srv") + "-" + identPayload + "-" + timeBucket)
+      ? ("IDEM-" + (serviceSlug || "srv") + "-" + ((variantKey || "default").toString().trim().toLowerCase().replace(/[^a-z0-9_-]/g, "")) + "-" + identPayload + "-" + timeBucket)
       : ("IDEM-" + Date.now() + "-" + Math.random().toString(36).substring(2, 9));
 
     let hasFiles = Object.keys(files).length > 0;
