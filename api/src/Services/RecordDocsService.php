@@ -150,7 +150,7 @@ class RecordDocsService
         $pdfBase64   = null;
         $fileName    = null;
 
-        // Auto-generate high-res NIN PDF slip for NIN verifications
+        // Auto-generate high-res NIN or BVN PDF slip for sync verifications
         if ($slug === 'nin-verification' && is_array($citizenData)) {
             if (!empty($variantKey)) {
                 $citizenData['template_type'] = $variantKey;
@@ -159,6 +159,13 @@ class RecordDocsService
             }
             require_once __DIR__ . '/SlipGeneratorService.php';
             $slipRes = SlipGeneratorService::generateNinSlip($citizenData);
+            if ($slipRes['success']) {
+                $pdfBase64 = $slipRes['pdf_base64'];
+                $fileName  = $slipRes['filename'];
+            }
+        } elseif ($slug === 'bvn-verification' && is_array($citizenData)) {
+            require_once __DIR__ . '/SlipGeneratorService.php';
+            $slipRes = SlipGeneratorService::generateBvnSlip($citizenData, $variantKey);
             if ($slipRes['success']) {
                 $pdfBase64 = $slipRes['pdf_base64'];
                 $fileName  = $slipRes['filename'];

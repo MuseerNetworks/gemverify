@@ -172,7 +172,8 @@ class RecordDocsClient
     private function logResponse(string $method, string $url, array $result): void
     {
         $status = $result['success'] ? 'SUCCESS' : 'FAILED';
-        $this->writeLog(sprintf("[%s] <- %s %s [%s HTTP %d] | error: %s\n", date('Y-m-d H:i:s'), $method, $url, $status, $result['http_code'], $result['error_message'] ?? 'none'));
+        $rawSnippet = (!$result['success'] && !empty($result['raw'])) ? ' | raw: ' . substr((string)$result['raw'], 0, 400) : '';
+        $this->writeLog(sprintf("[%s] <- %s %s [%s HTTP %d] | error: %s%s\n", date('Y-m-d H:i:s'), $method, $url, $status, $result['http_code'], $result['error_message'] ?? 'none', $rawSnippet));
     }
 
     private function writeLog(string $message): void

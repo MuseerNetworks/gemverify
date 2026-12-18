@@ -327,7 +327,7 @@ class ApiStatusController
             if (!empty($decoded['pdf_base64'])) {
                 $pdfBase64 = $decoded['pdf_base64'];
                 $fileName  = $decoded['file_name'] ?? $fileName;
-            } elseif (($tx['service_slug'] ?? '') === 'bvn-retrieval') {
+            } elseif (in_array($tx['service_slug'] ?? '', ['bvn-retrieval', 'bvn-verification'], true)) {
                 require_once __DIR__ . '/../Services/SlipGeneratorService.php';
                 $slipRes = \Services\SlipGeneratorService::generateBvnSlip($decoded, $tx['variant_key'] ?? null);
                 if ($slipRes['success']) {

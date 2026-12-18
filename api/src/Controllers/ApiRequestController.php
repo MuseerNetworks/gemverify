@@ -951,11 +951,11 @@ class ApiRequestController
         // Check if an S8V failed transaction needs diagnostics/IPE enrichment
         $needsS8vRefresh = ($activeProvider === 's8v' && (!empty($tx['provider_ticket_id']) || !empty($trackingIdForFallback)) && $tx['gv_status'] === 'failed' && $isPersonalization && ($tx['error_code'] !== 'FAILED_IPE_CLEARANCE_REQUIRED' || empty($tx['result_data']) || stripos($tx['error_message'] ?? '', 'No matching record found') !== false));
 
-        // If already completed NIN Personalization/verification or BVN Retrieval, ensure its selected PDF is available.
-        if ($tx['gv_status'] === 'completed' && ($isPersonalization || ($tx['service_slug'] ?? '') === 'nin-verification' || ($tx['service_slug'] ?? '') === 'bvn-retrieval')) {
+        // If already completed NIN Personalization/verification or BVN Retrieval/verification, ensure its selected PDF is available.
+        if ($tx['gv_status'] === 'completed' && ($isPersonalization || in_array($tx['service_slug'] ?? '', ['nin-verification', 'bvn-retrieval', 'bvn-verification'], true))) {
             $rd = json_decode($tx['result_data'] ?? '', true);
             if (is_array($rd) && empty($rd['pdf_base64'])) {
-                if (($tx['service_slug'] ?? '') === 'bvn-retrieval') {
+                if (in_array($tx['service_slug'] ?? '', ['bvn-retrieval', 'bvn-verification'], true)) {
                     require_once __DIR__ . '/../Services/SlipGeneratorService.php';
                     $slipRes = \Services\SlipGeneratorService::generateBvnSlip($rd, $tx['variant_key'] ?? null);
                 } else {
