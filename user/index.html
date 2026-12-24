@@ -4271,9 +4271,12 @@ async function gvDownloadResult(reference) {
     }
 
     // Financial ledger
-    var originalPaid = Number((tx && tx.price_paid) || (req && req.price_paid) || 1000);
-    var penaltyDeducted = Number((tx && (tx.penalty_deducted || tx.failure_penalty_fee)) || (req && (req.penalty_deducted || req.failure_penalty_fee)) || (isFailed ? 100 : 0));
-    var refundAmount = Number((tx && tx.refund_amount) || (req && req.refund_amount) || Math.max(0, originalPaid - penaltyDeducted));
+    var originalPaid = Number((tx && tx.price_paid) != null ? tx.price_paid : ((req && req.price_paid) != null ? req.price_paid : 0));
+    var hasRefundRecord = Boolean((tx && (Number(tx.refund_issued) === 1 || tx.refund_amount != null || tx.gv_status === 'refunded')) || (req && (Number(req.refund_issued) === 1 || req.refund_amount != null || req.status === 'refunded')));
+    var rawPenalty = (tx && tx.penalty_deducted != null) ? tx.penalty_deducted : ((req && req.penalty_deducted != null) ? req.penalty_deducted : null);
+    var penaltyDeducted = hasRefundRecord ? Number(rawPenalty != null ? rawPenalty : ((tx && tx.failure_penalty_fee) || (req && req.failure_penalty_fee) || 0)) : 0;
+    var rawRefund = (tx && tx.refund_amount != null) ? tx.refund_amount : ((req && req.refund_amount != null) ? req.refund_amount : null);
+    var refundAmount = hasRefundRecord ? Number(rawRefund != null ? rawRefund : Math.max(0, originalPaid - penaltyDeducted)) : 0;
 
     if (isFailed) {
       primary = {label:'Verification Status', value: isIpe ? 'FAILED (IPE DETECTED)' : 'FAILED / NOT FOUND', mono:false};
@@ -4399,6 +4402,7 @@ async function gvDownloadResult(reference) {
     return {
       isFailed: isFailed,
       isIpe: isIpe,
+      hasRefundRecord: hasRefundRecord,
       isPersonalization: isPersonalization,
       isSuccessfulPersonalization: isPersonalization && isExplicitlyCompleted && !isFailed && validNin,
       isSuccessfulBvnRetrieval: isBvnRetrieval && isExplicitlyCompleted && !isFailed,
@@ -4509,7 +4513,9 @@ async function gvDownloadResult(reference) {
               + '<span style="font-weight:800;font-family:monospace;background:rgba(16,185,129,.12);padding:2px 6px;border-radius:4px;">+₦' + Number(result.refundAmount).toLocaleString('en-NG',{minimumFractionDigits:2}) + '</span>'
             + '</div>'
             + '<div style="font-size:10px;color:' + c.muted + ';margin-top:6px;line-height:1.4;">'
-              + 'ℹ️ A non-refundable ₦100 fee applies to registry searches. The remaining balance was credited directly back to your wallet balance.'
+              + (result.hasRefundRecord
+                ? 'ℹ️ A non-refundable ₦' + Number(result.penaltyDeducted).toLocaleString('en-NG',{minimumFractionDigits:2}) + ' fee applies to registry searches. The remaining balance was credited directly back to your wallet balance.'
+                : 'ℹ️ No automatic wallet refund has been issued yet for this transaction. Please contact support or wait for admin reconciliation.')
             + '</div>'
           + '</div>'
 

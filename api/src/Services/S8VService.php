@@ -293,13 +293,17 @@ class S8VService implements VerificationProviderInterface
         $rawAll = json_encode($res, JSON_UNESCAPED_SLASHES) . ' ' . json_encode($data, JSON_UNESCAPED_SLASHES);
         $citizenData = (isset($data['data']) && is_array($data['data'])) ? $data['data'] : $data;
 
-        $rawMsg = (string)(
-            $data['message'] ?? $data['reason'] ?? $data['comment'] ?? $data['remark'] ?? $data['remarks'] ??
-            $data['action'] ?? $data['response'] ?? $data['note'] ?? $data['error'] ?? $data['description'] ??
-            $citizenData['comment'] ?? $citizenData['remark'] ?? $citizenData['remarks'] ??
-            $citizenData['reason'] ?? $citizenData['action'] ?? $citizenData['message'] ??
-            $res['error_message'] ?? ''
-        );
+        $rawMsgParts = array_filter([
+            $data['message'] ?? null, $data['reason'] ?? null, $data['comment'] ?? null,
+            $data['remark'] ?? null, $data['remarks'] ?? null, $data['action'] ?? null,
+            $data['response'] ?? null, $data['note'] ?? null, $data['error'] ?? null,
+            $data['description'] ?? null,
+            $citizenData['comment'] ?? null, $citizenData['remark'] ?? null, $citizenData['remarks'] ?? null,
+            $citizenData['reason'] ?? null, $citizenData['action'] ?? null, $citizenData['message'] ?? null,
+            $res['error_message'] ?? null,
+        ], static fn($v) => is_string($v) && trim($v) !== '');
+        $rawMsg = (string)(reset($rawMsgParts) ?: '');
+        $combinedMsg = implode(' ', $rawMsgParts);
 
         $idNumberVal = strtoupper(trim((string)($citizenData['idNumber'] ?? $data['idNumber'] ?? $citizenData['nin'] ?? $data['nin'] ?? '')));
         $trackingVal = strtoupper(trim((string)($citizenData['tracking_id'] ?? $data['tracking_id'] ?? '')));
@@ -307,8 +311,11 @@ class S8VService implements VerificationProviderInterface
         $isIpe = (
             $idNumberVal === 'IPE' ||
             $trackingVal === 'IPE' ||
-            preg_match('/\bipe\b/i', $rawMsg) ||
-            preg_match('/clearance/i', $rawMsg)
+            $status === 'ipe' ||
+            preg_match('/\bipe\b/i', $combinedMsg) ||
+            preg_match('/clearance/i', $combinedMsg) ||
+            preg_match('/\bipe\b/i', $rawAll) ||
+            preg_match('/clearance/i', $rawAll)
         );
 
         // Check if provider explicitly responded with success === false and an error message, or a failed status

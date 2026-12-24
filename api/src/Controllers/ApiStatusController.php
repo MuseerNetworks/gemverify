@@ -184,6 +184,8 @@ class ApiStatusController
             return;
         }
 
+        $tx = $this->refreshS8vFailedDiagnosticsIfNeeded($tx);
+
         Response::success($this->formatDetailRow($tx));
     }
 
@@ -212,6 +214,7 @@ class ApiStatusController
 
         // Already in a terminal state
         if (in_array($tx['gv_status'], ['completed', 'failed', 'refunded'], true)) {
+            $tx = $this->refreshS8vFailedDiagnosticsIfNeeded($tx);
             Response::success($this->formatDetailRow($tx));
             return;
         }
@@ -408,6 +411,59 @@ class ApiStatusController
         $stmt->execute([$ref, $this->userId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ?: null;
+    }
+
+    /**
+     * Re-query S8V if a failed personalization transaction is missing IPE diagnostics or refund metadata.
+     */
+    private function refreshS8vFailedDiagnosticsIfNeeded(array $tx): array
+    {
+        $providerName = !empty($tx['provider']) ? strtolower(trim($tx['provider'])) : (!empty($tx['provider_name']) ? strtolower(trim($tx['provider_name'])) : 'techhub');
+        $isPersonalization = in_array($tx['service_slug'] ?? '', ['personalization', 'nin-personalization'], true);
+
+        if (
+            $providerName !== 's8v' ||
+            !$isPersonalization ||
+            ($tx['gv_status'] ?? '') !== 'failed' ||
+            (empty($tx['provider_ticket_id']) && empty($tx['input_summary']))
+        ) {
+            return $tx;
+        }
+
+        $errCode = $tx['error_code'] ?? '';
+        $errMsg  = $tx['error_message'] ?? '';
+        $needsRefresh = (
+            $errCode !== 'FAILED_IPE_CLEARANCE_REQUIRED' ||
+            empty($tx['result_data']) ||
+            stripos($errMsg, 'Provider processing failed') !== false ||
+            stripos($errMsg, 'No matching record found') !== false ||
+            empty($tx['refund_issued'])
+        );
+
+        if (!$needsRefresh) {
+            return $tx;
+        }
+
+        try {
+            $statusResult = $this->s8vService->checkAsyncStatus(
+                $tx['service_slug'],
+                $tx['variant_key'] ?? null,
+                (string)($tx['provider_ticket_id'] ?? ''),
+                $tx['input_summary'] ?? null
+            );
+
+            if (!empty($statusResult['success']) && !empty($statusResult['is_complete'])) {
+                $this->applyStatusUpdate($tx, $statusResult);
+                $updated = $this->findTransactionById((int)$tx['id']);
+                if ($updated) {
+                    return $updated;
+                }
+            }
+        } catch (\Throwable $e) {
+            error_log('[ApiStatusController] S8V diagnostic refresh failed for ' . ($tx['gv_reference'] ?? '') . ': ' . $e->getMessage());
+        }
+
+        return $tx;
     }
 
     /**

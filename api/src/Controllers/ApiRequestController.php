@@ -949,7 +949,7 @@ class ApiRequestController
         }
 
         // Check if an S8V failed transaction needs diagnostics/IPE enrichment
-        $needsS8vRefresh = ($activeProvider === 's8v' && (!empty($tx['provider_ticket_id']) || !empty($trackingIdForFallback)) && $tx['gv_status'] === 'failed' && $isPersonalization && ($tx['error_code'] !== 'FAILED_IPE_CLEARANCE_REQUIRED' || empty($tx['result_data']) || stripos($tx['error_message'] ?? '', 'No matching record found') !== false));
+        $needsS8vRefresh = ($activeProvider === 's8v' && (!empty($tx['provider_ticket_id']) || !empty($trackingIdForFallback)) && $tx['gv_status'] === 'failed' && $isPersonalization && ($tx['error_code'] !== 'FAILED_IPE_CLEARANCE_REQUIRED' || empty($tx['result_data']) || empty($tx['refund_issued']) || stripos($tx['error_message'] ?? '', 'Provider processing failed') !== false || stripos($tx['error_message'] ?? '', 'No matching record found') !== false));
 
         // If already completed NIN Personalization/verification or BVN Retrieval/verification, ensure its selected PDF is available.
         if ($tx['gv_status'] === 'completed' && ($isPersonalization || in_array($tx['service_slug'] ?? '', ['nin-verification', 'bvn-retrieval', 'bvn-verification'], true))) {

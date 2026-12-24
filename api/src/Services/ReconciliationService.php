@@ -409,13 +409,23 @@ class ReconciliationService
                 $penaltyFee = 0.00;
                 if ($activeProvider === 's8v') {
                     $penaltyFee = (float)($tx['failure_penalty_fee'] ?? 100.00);
-                    if ($penaltyFee <= 0 && $serviceSlug === 'nin-personalization') {
+                    if ($penaltyFee <= 0 && in_array($serviceSlug, ['personalization', 'nin-personalization'], true)) {
                         $penaltyFee = 100.00;
                     }
                 }
 
-                $note = "Auto-reconciled: {$providerLabel} reported failure (" . ($statusResult['error_message'] ?? 'Failed') . ").";
-                return $this->executeSafeRefund($tx, $pricePaid, $penaltyFee, $actor, $note);
+                $errMsg = $statusResult['error_message'] ?? 'Failed';
+                $note = "Auto-reconciled: {$providerLabel} reported failure (" . $errMsg . ").";
+                return $this->executeSafeRefund(
+                    $tx,
+                    $pricePaid,
+                    $penaltyFee,
+                    $actor,
+                    $note,
+                    $statusResult['error_code'] ?? null,
+                    $errMsg,
+                    !empty($statusResult['result_data']) ? json_encode($statusResult['result_data']) : null
+                );
 
             } else {
                 // Still pending on provider
@@ -460,7 +470,10 @@ class ReconciliationService
         float $pricePaid,
         float $penaltyFee,
         string $actor,
-        string $reconcileNote
+        string $reconcileNote,
+        ?string $errorCode = null,
+        ?string $errorMessage = null,
+        ?string $resultDataJson = null
     ): array {
         $id          = (int)$tx['id'];
         $ref         = $tx['gv_reference'];
@@ -493,8 +506,11 @@ class ReconciliationService
         }
 
         $cols = $this->getColumns();
-        $hasPenaltyCol = in_array('penalty_deducted', $cols, true);
-        $hasRefundCol  = in_array('refund_amount', $cols, true);
+        $hasPenaltyCol    = in_array('penalty_deducted', $cols, true);
+        $hasRefundCol     = in_array('refund_amount', $cols, true);
+        $hasErrorCodeCol  = in_array('error_code', $cols, true);
+        $hasErrorMsgCol   = in_array('error_message', $cols, true);
+        $hasResultDataCol = in_array('result_data', $cols, true);
 
         $updateSets = [
             "gv_status = 'refunded'",
@@ -515,6 +531,18 @@ class ReconciliationService
         if ($hasRefundCol) {
             $updateSets[] = "refund_amount = ?";
             $params[] = $refundAmount;
+        }
+        if ($hasErrorCodeCol && $errorCode !== null && $errorCode !== '') {
+            $updateSets[] = "error_code = ?";
+            $params[] = $errorCode;
+        }
+        if ($hasErrorMsgCol && $errorMessage !== null && $errorMessage !== '') {
+            $updateSets[] = "error_message = ?";
+            $params[] = $errorMessage;
+        }
+        if ($hasResultDataCol && $resultDataJson !== null && $resultDataJson !== '') {
+            $updateSets[] = "result_data = ?";
+            $params[] = $resultDataJson;
         }
 
         $params[] = $id;

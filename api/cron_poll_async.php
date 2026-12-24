@@ -47,6 +47,7 @@ spl_autoload_register(function (string $class): void {
 $db             = db();
 $techHubService = new \Services\TechHubService();
 $s8vService     = new \Services\S8VService();
+$walletService  = new \Services\WalletService($db);
 $logPath        = __DIR__ . '/logs/cron_poll.log';
 
 // Ensure logs directory exists
@@ -82,6 +83,7 @@ try {
     $stmt = $db->prepare("
         SELECT
             at.id,
+            at.user_id,
             at.gv_reference,
             at.provider,
             at.provider_ticket_id,
@@ -93,9 +95,13 @@ try {
             at.refund_issued,
             s.slug AS service_slug,
             s.name AS service_name,
-            s.provider_name
+            s.provider_name,
+            s.failure_penalty_fee,
+            COALESCE(sp.price, t.amount, 0) AS price_paid
         FROM api_transactions at
         JOIN services s ON s.id = at.service_id
+        LEFT JOIN service_pricing sp ON sp.id = at.pricing_id
+        LEFT JOIN transactions t ON t.id = at.transaction_id
         WHERE at.gv_status = 'processing'
           AND at.result_type = 'ticket'
           AND (
@@ -179,7 +185,7 @@ foreach ($tickets as $tx) {
     }
 
     $pStatus  = $statusResult['provider_status'] ?? 'pending';
-    $note     = $statusResult['response_note']   ?? null;
+    $note     = $statusResult['error_message'] ?? $statusResult['response_note'] ?? null;
     $complete = $statusResult['is_complete']      ?? false;
     $isFailed = $statusResult['is_failed']        ?? false;
 
@@ -208,25 +214,104 @@ foreach ($tickets as $tx) {
 
     } elseif ($isFailed) {
         // ── TERMINAL FAILURE ──────────────────────────────────────────────────
-        //
-        // FINANCIAL SAFETY: We DO NOT auto-refund here.
-        // TechHub documentation says failed requests are "auto-refunded" by the provider.
-        // We mark gv_status = 'failed' and let admin review or manually refund.
-        // This prevents double-refund risk.
-        //
         try {
-            $db->prepare("
-                UPDATE api_transactions
-                SET gv_status               = 'failed',
-                    provider_status         = 'failed',
-                    provider_financial_status = 'charged',
-                    error_message           = ?,
-                    reconciliation_notes    = 'Provider reported failure during automated poll. Admin review required before any refund.',
-                    completed_at            = NOW()
-                WHERE id = ?
-            ")->execute([$note ?? 'Provider processing failed', $tx['id']]);
+            $txCols          = $db->query("SHOW COLUMNS FROM api_transactions")->fetchAll(PDO::FETCH_COLUMN);
+            $hasPenaltyCol   = in_array('penalty_deducted', $txCols, true);
+            $hasRefundCol    = in_array('refund_amount', $txCols, true);
+            $hasErrorCodeCol = in_array('error_code', $txCols, true);
+            $hasResultDataCol = in_array('result_data', $txCols, true);
 
-            cronLog($logPath, 'WARN', "  {$ref} => FAILED. note={$note}. Admin review required.");
+            $errorCode      = $statusResult['error_code'] ?? null;
+            $resultDataJson = !empty($statusResult['result_data']) ? json_encode($statusResult['result_data']) : null;
+
+            if ($providerName === 's8v') {
+                // S8V Failure Policy: Retain non-refundable processing fee, refund remaining balance atomically
+                $pricePaid  = (float)($tx['price_paid'] ?? 0.00);
+                $penaltyFee = (float)($tx['failure_penalty_fee'] ?? 0.00);
+                if ($penaltyFee <= 0 && in_array($slug, ['personalization', 'nin-personalization'], true)) {
+                    $penaltyFee = 100.00;
+                }
+                $refundAmount = max(0.00, $pricePaid - $penaltyFee);
+
+                if ((int)($tx['refund_issued'] ?? 0) === 0 && $refundAmount > 0) {
+                    $serviceName = $tx['service_name'] ?? 'Service';
+                    $penaltyText = $penaltyFee > 0 ? " (₦" . number_format($refundAmount, 2) . " refunded, ₦" . number_format($penaltyFee, 2) . " processing fee applied)" : "";
+                    $desc = "Refund: {$serviceName}{$penaltyText} — Ref: {$ref}";
+
+                    $walletService->creditAtomically(
+                        (int)$tx['user_id'],
+                        $refundAmount,
+                        $desc,
+                        (int)$tx['id']
+                    );
+                }
+
+                $userReason   = !empty(trim((string)$note)) ? trim((string)$note) : 'No matching record found for this tracking ID on identity registry.';
+                $feeNotice    = $penaltyFee > 0 ? " ₦" . number_format($penaltyFee, 2) . " processing fee applied. ₦" . number_format($refundAmount, 2) . " returned to wallet." : " Full fee refunded to wallet.";
+                $fullErrorMsg = (stripos($userReason, 'processing fee applied') !== false || stripos($userReason, 'returned to wallet') !== false)
+                    ? $userReason
+                    : $userReason . $feeNotice;
+
+                $updateSets = [
+                    "gv_status = 'failed'",
+                    "provider_status = 'failed'",
+                    "provider_financial_status = 'charged'",
+                    "refund_issued = 1",
+                    "error_message = ?",
+                    "reconciliation_notes = 'S8V failure processed during automated poll.'",
+                    "completed_at = NOW()",
+                ];
+                $params = [$fullErrorMsg];
+
+                if ($hasPenaltyCol) {
+                    $updateSets[] = "penalty_deducted = ?";
+                    $params[] = $penaltyFee;
+                }
+                if ($hasRefundCol) {
+                    $updateSets[] = "refund_amount = ?";
+                    $params[] = $refundAmount;
+                }
+                if ($hasErrorCodeCol && $errorCode) {
+                    $updateSets[] = "error_code = ?";
+                    $params[] = $errorCode;
+                }
+                if ($hasResultDataCol && $resultDataJson) {
+                    $updateSets[] = "result_data = ?";
+                    $params[] = $resultDataJson;
+                }
+
+                $params[] = $tx['id'];
+                $db->prepare("UPDATE api_transactions SET " . implode(", ", $updateSets) . " WHERE id = ?")
+                   ->execute($params);
+
+                cronLog($logPath, 'WARN', "  {$ref} => FAILED (S8V). code={$errorCode} refund=₦{$refundAmount} note={$userReason}");
+            } else {
+                // FINANCIAL SAFETY: Non-S8V (e.g. TechHub) — do NOT auto-refund here; admin review required.
+                $updateSets = [
+                    "gv_status = 'failed'",
+                    "provider_status = 'failed'",
+                    "provider_financial_status = 'charged'",
+                    "error_message = ?",
+                    "reconciliation_notes = 'Provider reported failure during automated poll. Admin review required before any refund.'",
+                    "completed_at = NOW()",
+                ];
+                $params = [$note ?? 'Provider processing failed'];
+
+                if ($hasErrorCodeCol && $errorCode) {
+                    $updateSets[] = "error_code = ?";
+                    $params[] = $errorCode;
+                }
+                if ($hasResultDataCol && $resultDataJson) {
+                    $updateSets[] = "result_data = ?";
+                    $params[] = $resultDataJson;
+                }
+
+                $params[] = $tx['id'];
+                $db->prepare("UPDATE api_transactions SET " . implode(", ", $updateSets) . " WHERE id = ?")
+                   ->execute($params);
+
+                cronLog($logPath, 'WARN', "  {$ref} => FAILED. note={$note}. Admin review required.");
+            }
             $failed++;
         } catch (Throwable $e) {
             cronLog($logPath, 'ERROR', "  DB update failed for {$ref} (failed): " . $e->getMessage());
